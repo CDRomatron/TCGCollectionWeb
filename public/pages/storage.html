@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Storage area · TCG Collection</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header id="site-header" class="site-header"></header>
+  <main class="container">
+    <a class="back-link" href="/">&larr; All storage areas</a>
+    <div class="page-head">
+      <div>
+        <div class="title-row">
+          <h1 id="storage-name">Loading…</h1>
+          <span class="badge" id="storage-kind" hidden></span>
+        </div>
+        <p class="muted" id="storage-desc"></p>
+        <p class="stats" id="storage-stats"></p>
+      </div>
+      <div class="head-actions">
+        <button class="btn btn-ghost" id="edit-btn" type="button">Edit</button>
+        <button class="btn btn-ghost btn-danger-text" id="delete-btn" type="button">Delete</button>
+        <a class="btn btn-primary" id="add-link" href="#">Add cards</a>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <input type="search" id="filter" class="input" placeholder="Filter by name, set or number" aria-label="Filter cards">
+      <select id="sort" class="input input-auto" aria-label="Sort cards">
+        <option value="set">Sort: Set &amp; number</option>
+        <option value="name">Sort: Name</option>
+        <option value="qty">Sort: Quantity</option>
+        <option value="recent">Sort: Recently changed</option>
+      </select>
+    </div>
+
+    <p class="form-error" id="page-error" role="alert" hidden></p>
+    <div id="entries" class="card-grid" aria-busy="true"></div>
+  </main>
+
+  <dialog class="dialog" id="edit-dialog">
+    <form id="edit-form" class="dialog-body form" novalidate>
+      <h2 class="dialog-title">Edit storage area</h2>
+      <label class="field">
+        <span class="field-label">Name</span>
+        <input name="name" maxlength="80" required>
+      </label>
+      <label class="field">
+        <span class="field-label">Type</span>
+        <select name="kind"></select>
+      </label>
+      <label class="field">
+        <span class="field-label">Notes <span class="muted">(optional)</span></span>
+        <textarea name="description" maxlength="500" rows="3"></textarea>
+      </label>
+      <p class="form-error" id="edit-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" type="button" data-close>Cancel</button>
+        <button class="btn btn-primary" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="/static/pages/storage.js"></script>
+</body>
+</html>

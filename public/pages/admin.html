@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Users · TCG Collection</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header id="site-header" class="site-header"></header>
+  <main class="container container-narrow">
+    <div class="page-head">
+      <div>
+        <h1>Users</h1>
+        <p class="muted">Create accounts for people who should be able to sign in. Each user's storage areas are private to them, including from administrators.</p>
+      </div>
+    </div>
+
+    <section class="panel">
+      <h2>Create user</h2>
+      <form id="user-form" class="form form-inline" novalidate>
+        <label class="field">
+          <span class="field-label">Username</span>
+          <input name="username" autocomplete="off" required minlength="3" maxlength="32">
+        </label>
+        <label class="field">
+          <span class="field-label">Initial password</span>
+          <input name="password" type="password" autocomplete="new-password" required minlength="8">
+        </label>
+        <button class="btn btn-primary" type="submit">Create user</button>
+      </form>
+      <p class="form-error" id="user-error" role="alert" hidden></p>
+    </section>
+
+    <section class="panel">
+      <h2>All users</h2>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Username</th><th>Role</th><th>Created</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+          <tbody id="user-rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/static/pages/admin.js"></script>
+</body>
+</html>

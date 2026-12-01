@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Storage · TCG Collection</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header id="site-header" class="site-header"></header>
+  <main class="container">
+    <div class="page-head">
+      <div>
+        <h1>Storage areas</h1>
+        <p class="muted" id="summary">Where your cards physically live.</p>
+      </div>
+      <button class="btn btn-primary" id="new-storage-btn" type="button">New storage area</button>
+    </div>
+    <p class="form-error" id="page-error" role="alert" hidden></p>
+    <div id="storage-list" class="storage-grid" aria-busy="true"></div>
+  </main>
+
+  <dialog class="dialog" id="storage-dialog">
+    <form id="storage-form" class="dialog-body form" novalidate>
+      <h2 class="dialog-title">New storage area</h2>
+      <label class="field">
+        <span class="field-label">Name</span>
+        <input name="name" maxlength="80" required placeholder="e.g. Red binder, Bulk box 1, Lugia deck">
+      </label>
+      <label class="field">
+        <span class="field-label">Type</span>
+        <select name="kind"></select>
+      </label>
+      <label class="field">
+        <span class="field-label">Notes <span class="muted">(optional)</span></span>
+        <textarea name="description" maxlength="500" rows="3" placeholder="Shelf, colour, anything that helps you find it"></textarea>
+      </label>
+      <p class="form-error" id="storage-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" type="button" data-close>Cancel</button>
+        <button class="btn btn-primary" type="submit">Create</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="/static/pages/storage-list.js"></script>
+</body>
+</html>

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Add cards · TCG Collection</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header id="site-header" class="site-header"></header>
+  <main class="container">
+    <a class="back-link" id="back-link" href="/">&larr; Back</a>
+    <div class="page-head">
+      <div>
+        <h1>Add cards</h1>
+        <p class="muted">Adding to <a id="storage-name" href="#">…</a></p>
+      </div>
+    </div>
+
+    <form id="search-form" class="search-bar" role="search">
+      <label class="field field-game" id="game-field" hidden>
+        <span class="field-label">Game</span>
+        <select name="game" id="game-select"></select>
+      </label>
+      <label class="field field-grow">
+        <span class="field-label">Card name</span>
+        <input type="search" name="q" id="q" placeholder="e.g. Pikachu" autocomplete="off">
+      </label>
+      <label class="field field-set">
+        <span class="field-label">Set</span>
+        <select name="set" id="set-select">
+          <option value="">All sets</option>
+        </select>
+      </label>
+      <button class="btn btn-primary" type="submit">Search</button>
+    </form>
+
+    <p class="muted" id="result-status">Search by name, pick a set to browse it, or both.</p>
+    <p class="form-error" id="search-error" role="alert" hidden></p>
+    <div id="results" class="card-grid"></div>
+    <div class="load-more-wrap">
+      <button class="btn btn-ghost" id="load-more" type="button" hidden>Load more</button>
+    </div>
+  </main>
+
+  <dialog class="dialog dialog-wide" id="add-dialog">
+    <form id="add-form" class="dialog-body add-layout" novalidate>
+      <div class="add-image">
+        <img id="add-image" alt="">
+      </div>
+      <div class="add-details form">
+        <div>
+          <h2 class="dialog-title" id="add-title">Card</h2>
+          <p class="muted" id="add-meta"></p>
+        </div>
+        <fieldset class="field">
+          <legend class="field-label">Printing</legend>
+          <div id="printing-options" class="choice-list"></div>
+        </fieldset>
+        <div class="field">
+          <label class="field-label" for="add-qty">Quantity</label>
+          <div class="stepper">
+            <button type="button" class="btn btn-ghost stepper-btn" data-step="-1" aria-label="Decrease quantity">&minus;</button>
+            <input type="number" name="quantity" id="add-qty" min="1" max="100000" value="1" inputmode="numeric">
+            <button type="button" class="btn btn-ghost stepper-btn" data-step="1" aria-label="Increase quantity">+</button>
+          </div>
+        </div>
+        <p class="muted small" id="already-have"></p>
+        <p class="form-error" id="add-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" type="button" data-close>Close</button>
+          <button class="btn btn-primary" type="submit" id="add-submit">Add to storage</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="/static/pages/add-cards.js"></script>
+</body>
+</html>

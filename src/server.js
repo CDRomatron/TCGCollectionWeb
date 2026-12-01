@@ -1,0 +1,108 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import config from './config.js';
+import { HttpError } from './errors.js';
+import { loadUser, ensureAdmin, purgeExpiredSessions } from './auth.js';
+import authRoutes from './routes/auth.js';
+import adminRoutes from './routes/admin.js';
+import storageRoutes from './routes/storage.js';
+import catalogRoutes from './routes/catalog.js';
+
+const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+
+ensureAdmin();
+purgeExpiredSessions();
+setInterval(purgeExpiredSessions, 6 * 3600_000).unref();
+
+const app = express();
+app.disable('x-powered-by');
+if (config.trustProxy) {
+  const v = config.trustProxy;
+  app.set('trust proxy', v === 'true' ? true : /^\d+$/.test(v) ? Number(v) : v);
+}
+
+// Security headers. Card images are loaded straight from the data providers' CDNs.
+app.use((_req, res, next) => {
+  res.set({
+    'Content-Security-Policy': [
+      "default-src 'self'",
+      "img-src 'self' data: https://assets.tcgdex.net",
+      "style-src 'self'",
+      "script-src 'self'",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "frame-ancestors 'none'",
+      "form-action 'self'",
+    ].join('; '),
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'same-origin',
+    'X-Frame-Options': 'DENY',
+  });
+  next();
+});
+
+app.use(express.json({ limit: '50kb' }));
+app.use(loadUser);
+
+// CSRF protection: state-changing API calls must be JSON and, when the browser says
+// where they came from, come from this site. Cross-site forms cannot send JSON.
+app.use('/api', (req, _res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  if (!req.is('application/json')) return next(new HttpError(415, 'Expected a JSON request.'));
+  const origin = req.get('origin');
+  if (origin) {
+    let host;
+    try { host = new URL(origin).host; } catch { host = null; }
+    if (host !== req.get('host')) return next(new HttpError(403, 'Cross-site request refused.'));
+  }
+  next();
+});
+
+app.get('/api/health', (_req, res) => res.json({ ok: true }));
+app.use('/api/auth', authRoutes);
+app.use('/api/admin', adminRoutes);
+app.use('/api/storage', storageRoutes);
+app.use('/api/games', catalogRoutes);
+app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found.')));
+
+// --- Pages ------------------------------------------------------------------
+
+const page = (file, { auth = true, admin = false } = {}) => (req, res) => {
+  if (auth && !req.user) return res.redirect(`/login?next=${encodeURIComponent(req.originalUrl)}`);
+  if (admin && !req.user.isAdmin) return res.redirect('/');
+  res.set('Cache-Control', 'no-store');
+  res.sendFile(path.join(publicDir, 'pages', file));
+};
+
+app.get('/login', (req, res, next) => {
+  if (req.user) return res.redirect('/');
+  page('login.html', { auth: false })(req, res, next);
+});
+app.get('/', page('storage-list.html'));
+app.get('/storage/:id', page('storage.html'));
+app.get('/storage/:id/add', page('add-cards.html'));
+app.get('/account', page('account.html'));
+app.get('/admin', page('admin.html', { admin: true }));
+app.get('/favicon.ico', (_req, res) => res.status(204).end());
+
+app.use('/static', express.static(path.join(publicDir, 'static'), { maxAge: 0 }));
+
+app.use((_req, res) => res.status(404).type('text').send('Not found'));
+
+// --- Errors -----------------------------------------------------------------
+
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, _next) => {
+  let status = err.status || err.statusCode || 500;
+  if (err.type === 'entity.parse.failed') status = 400;
+  const message = status >= 500 && !(err instanceof HttpError)
+    ? (status === 502 ? 'The card database is unavailable right now. Please try again shortly.' : 'Something went wrong.')
+    : err.message;
+  if (status >= 500) console.error(`[error] ${req.method} ${req.originalUrl}`, err);
+  res.status(status).json({ error: message });
+});
+
+app.listen(config.port, () => {
+  console.log(`TCG Collection listening on http://localhost:${config.port}`);
+});

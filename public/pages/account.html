@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Account · TCG Collection</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header id="site-header" class="site-header"></header>
+  <main class="container container-narrow">
+    <div class="page-head">
+      <div>
+        <h1>Account</h1>
+        <p class="muted">Signed in as <strong id="username">…</strong></p>
+      </div>
+    </div>
+    <section class="panel">
+      <h2>Change password</h2>
+      <form id="password-form" class="form" novalidate>
+        <label class="field">
+          <span class="field-label">Current password</span>
+          <input name="currentPassword" type="password" autocomplete="current-password" required>
+        </label>
+        <label class="field">
+          <span class="field-label">New password <span class="muted">(at least 8 characters)</span></span>
+          <input name="newPassword" type="password" autocomplete="new-password" minlength="8" required>
+        </label>
+        <label class="field">
+          <span class="field-label">Confirm new password</span>
+          <input name="confirmPassword" type="password" autocomplete="new-password" minlength="8" required>
+        </label>
+        <p class="form-error" id="password-error" role="alert" hidden></p>
+        <div><button class="btn btn-primary" type="submit">Update password</button></div>
+      </form>
+    </section>
+  </main>
+  <script type="module" src="/static/pages/account.js"></script>
+</body>
+</html>

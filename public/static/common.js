@@ -1,0 +1,135 @@
+// Shared helpers for every page. No framework: plain DOM + fetch.
+
+/** Call the JSON API. Redirects to the login page when the session has ended. */
+export async function api(path, { method = 'GET', body } = {}) {
+  // The server only accepts JSON for state-changing requests (CSRF protection).
+  if (method !== 'GET' && body === undefined) body = {};
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    credentials: 'same-origin',
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* empty body */ }
+  if (res.status === 401 && !path.startsWith('/auth/login')) {
+    location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+    throw new Error('Signed out');
+  }
+  if (!res.ok) throw new Error(data?.error || `Request failed (${res.status})`);
+  return data;
+}
+
+/**
+ * Create an element. h('a', { href: '/', class: 'x', onclick: fn }, 'text', child)
+ * Children are appended as text nodes unless they are already nodes, so user data is never parsed as HTML.
+ */
+export function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs ?? {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2), value);
+    else if (key === 'class') el.className = value;
+    else if (key === 'dataset') Object.assign(el.dataset, value);
+    else if (value === true) el.setAttribute(key, '');
+    else el.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child === undefined || child === null || child === false) continue;
+    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return el;
+}
+
+export const STORAGE_KIND_LABELS = {
+  bulk: 'Bulk box',
+  binder: 'Binder',
+  deck: 'Deck',
+  other: 'Other',
+};
+
+export function toast(message, kind = 'info') {
+  let region = document.getElementById('toasts');
+  if (!region) {
+    region = h('div', { id: 'toasts', class: 'toasts', role: 'status', 'aria-live': 'polite' });
+    document.body.append(region);
+  }
+  const item = h('div', { class: `toast toast-${kind}` }, message);
+  region.append(item);
+  setTimeout(() => item.classList.add('toast-hide'), 2600);
+  setTimeout(() => item.remove(), 3000);
+}
+
+export function showError(target, err) {
+  target.textContent = err ? (err.message || String(err)) : '';
+  target.hidden = !err;
+}
+
+/** Fetch the current user and render the site header. Returns the user. */
+export async function initPage(active) {
+  const { user } = await api('/auth/me');
+  const header = document.getElementById('site-header');
+  const link = (href, label, key) => h('a', {
+    href, class: 'nav-link', 'aria-current': active === key ? 'page' : null,
+  }, label);
+
+  header.replaceChildren(
+    h('div', { class: 'header-inner' },
+      h('a', { href: '/', class: 'brand' }, h('span', { class: 'brand-mark', 'aria-hidden': 'true' }), 'TCG Collection'),
+      h('nav', { class: 'nav', 'aria-label': 'Main' },
+        link('/', 'Storage', 'storage'),
+        user.isAdmin ? link('/admin', 'Users', 'admin') : null,
+        link('/account', user.username, 'account'),
+        h('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-sm',
+          onclick: async () => {
+            await api('/auth/logout', { method: 'POST', body: {} }).catch(() => {});
+            location.href = '/login';
+          },
+        }, 'Sign out'),
+      ),
+    ),
+  );
+  return user;
+}
+
+/** Simple confirm dialog built on <dialog>. Resolves true/false. */
+export function confirmDialog({ title, message, confirmLabel = 'Confirm', danger = false }) {
+  return new Promise((resolve) => {
+    const dialog = h('dialog', { class: 'dialog dialog-sm' },
+      h('form', { method: 'dialog', class: 'dialog-body' },
+        h('h2', { class: 'dialog-title' }, title),
+        h('p', {}, message),
+        h('div', { class: 'dialog-actions' },
+          h('button', { value: 'cancel', class: 'btn btn-ghost' }, 'Cancel'),
+          h('button', { value: 'ok', class: `btn ${danger ? 'btn-danger' : 'btn-primary'}` }, confirmLabel),
+        ),
+      ),
+    );
+    dialog.addEventListener('close', () => {
+      resolve(dialog.returnValue === 'ok');
+      dialog.remove();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+export function pluralize(count, word, plural = `${word}s`) {
+  return `${count.toLocaleString()} ${count === 1 ? word : plural}`;
+}
+
+/** Make [data-close] buttons inside a <dialog> close it. */
+export function wireDialog(dialog) {
+  dialog.addEventListener('click', (event) => {
+    if (event.target.closest('[data-close]')) dialog.close();
+    // Clicking the backdrop (the dialog element itself) closes it too.
+    if (event.target === dialog) dialog.close();
+  });
+  return dialog;
+}
+
+export function fillKindSelect(select, kinds, selected) {
+  select.replaceChildren(...kinds.map((kind) => h('option', { value: kind, selected: kind === selected }, STORAGE_KIND_LABELS[kind] ?? kind)));
+}
