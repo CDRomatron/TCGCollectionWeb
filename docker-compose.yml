@@ -10,8 +10,11 @@ services:
     environment:
       # Only used the very first time the app starts (when no admin exists yet).
       # If ADMIN_PASSWORD is blank, a random one is generated and printed in the logs.
-      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_USERNAME: "admin"
+      # TEMPORARY for testing: sign in as admin / admin. ADMIN_RESET_PASSWORD re-applies
+      # ADMIN_PASSWORD on every start. Remove both lines (or set a strong password) before real use.
+      ADMIN_PASSWORD: "admin"
+      ADMIN_RESET_PASSWORD: "true"
       TCGDEX_LANG: ${TCGDEX_LANG:-en}
       # Set to true when served over HTTPS (e.g. through a reverse proxy).
       COOKIE_SECURE: ${COOKIE_SECURE:-false}

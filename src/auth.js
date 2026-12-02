@@ -167,8 +167,30 @@ export function clearLoginFailures(ip, username) {
   for (const key of failureKeys(ip, username)) failures.delete(key);
 }
 
-/** Make sure an administrator exists. Creates one on first start. */
+/**
+ * Make sure an administrator exists. Creates one on first start.
+ * With ADMIN_RESET_PASSWORD=true, the ADMIN_USERNAME account's password is forced to
+ * ADMIN_PASSWORD on every start (testing / recovery). The length rule is skipped there,
+ * since the value comes from the server operator, not a user.
+ */
 export function ensureAdmin() {
+  if (config.adminResetPassword) {
+    const username = validateUsername(config.adminUsername);
+    const password = config.adminPassword;
+    if (!password) throw new Error('ADMIN_RESET_PASSWORD is set but ADMIN_PASSWORD is empty.');
+    const hash = hashPassword(password);
+    const user = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+    if (user) {
+      db.prepare('UPDATE users SET password_hash = ?, is_admin = 1 WHERE id = ?').run(hash, user.id);
+      destroyUserSessions(user.id);
+    } else {
+      db.prepare('INSERT INTO users (username, password_hash, is_admin) VALUES (?, ?, 1)').run(username, hash);
+    }
+    console.warn(`[setup] ADMIN_RESET_PASSWORD is on: password for "${username}" was set from ADMIN_PASSWORD.`);
+    console.warn('[setup] Turn ADMIN_RESET_PASSWORD off once you are done testing.');
+    return;
+  }
+
   const existing = db.prepare('SELECT id FROM users WHERE is_admin = 1 LIMIT 1').get();
   if (existing) return;
 

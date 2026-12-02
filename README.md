@@ -44,6 +44,7 @@ The database is written to `./data/`.
 | `DATA_DIR`        | `./data` (`/data` in Docker)  | Where the SQLite database lives                                |
 | `ADMIN_USERNAME`  | `admin`                       | First-run admin username                                       |
 | `ADMIN_PASSWORD`  | *(random, printed in logs)*   | First-run admin password (min. 8 characters)                   |
+| `ADMIN_RESET_PASSWORD` | `false`                  | `true` forces the admin password to `ADMIN_PASSWORD` on every start (testing / lost password; short passwords allowed) |
 | `TCGDEX_LANG`     | `en`                          | Card data language (`en`, `fr`, `de`, `es`, `it`, `pt`, …)     |
 | `SESSION_DAYS`    | `30`                          | How long a sign-in lasts                                       |
 | `COOKIE_SECURE`   | `false`                       | Set `true` when served over HTTPS                              |
