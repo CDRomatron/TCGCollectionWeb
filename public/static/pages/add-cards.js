@@ -1,6 +1,10 @@
 import { api, h, initPage, showError, toast, wireDialog } from '../common.js';
 
+// This page adds physical cards to a storage area (/storage/:id/add), or cards to a
+// deck list (/decks/:id/add). In deck mode there is no printing or grading to choose.
+const isDeck = location.pathname.startsWith('/decks/');
 const storageId = location.pathname.split('/')[2];
+const targetUrl = isDeck ? `/decks/${storageId}` : `/storage/${storageId}`;
 const els = {
   back: document.getElementById('back-link'),
   storageName: document.getElementById('storage-name'),
@@ -25,10 +29,21 @@ const add = {
   have: document.getElementById('already-have'),
   error: document.getElementById('add-error'),
   submit: document.getElementById('add-submit'),
+  graded: document.getElementById('add-graded'),
+  gradedFields: document.getElementById('graded-fields'),
+  gradedNote: document.getElementById('graded-note'),
+  company: document.getElementById('add-company'),
+  cert: document.getElementById('add-cert'),
+  qtyField: document.getElementById('qty-field'),
 };
 
-els.back.href = `/storage/${storageId}`;
-els.storageName.href = `/storage/${storageId}`;
+els.back.href = targetUrl;
+els.storageName.href = targetUrl;
+if (isDeck) {
+  add.printings.closest('fieldset').hidden = true;
+  add.graded.closest('.field').hidden = true;
+  add.submit.textContent = 'Add to deck list';
+}
 
 let search = { game: 'pokemon', q: '', set: '', page: 1 };
 let resultCount = 0;
@@ -168,10 +183,32 @@ function selectedPrinting() {
 }
 
 function updateHave() {
+  if (isDeck) {
+    const line = owned.find((l) => l.cardId === currentCard?.id);
+    add.have.textContent = line ? `Already ${line.quantity} of this card in the deck list.` : '';
+    return;
+  }
   const printingId = selectedPrinting();
-  const entry = owned.find((e) => e.cardId === currentCard?.id && e.printingId === printingId);
-  add.have.textContent = entry ? `Already ${entry.quantity} of this printing in this storage area.` : '';
+  const same = owned.filter((e) => e.cardId === currentCard?.id && e.printingId === printingId);
+  const ungraded = same.find((e) => !e.grading);
+  const graded = same.filter((e) => e.grading).length;
+  const parts = [];
+  if (ungraded) parts.push(`${ungraded.quantity} ungraded`);
+  if (graded) parts.push(`${graded} graded`);
+  add.have.textContent = parts.length ? `Already in this storage area: ${parts.join(', ')} of this printing.` : '';
 }
+
+function syncGraded() {
+  const graded = add.graded.checked;
+  add.gradedFields.hidden = !graded;
+  add.gradedNote.hidden = !graded;
+  add.qtyField.hidden = graded;
+}
+
+add.graded.addEventListener('change', () => {
+  syncGraded();
+  if (add.graded.checked) (add.company.value ? add.cert : add.company).focus();
+});
 
 async function openCard(summary) {
   currentCard = null;
@@ -181,6 +218,9 @@ async function openCard(summary) {
   add.image.alt = summary.name;
   add.printings.replaceChildren(h('p', { class: 'muted' }, 'Loading printings…'));
   add.qty.value = '1';
+  add.graded.checked = false;
+  add.cert.value = ''; // the company choice is kept, which helps when entering several slabs
+  syncGraded();
   add.have.textContent = '';
   add.submit.disabled = true;
   showError(add.error, null);
@@ -213,19 +253,46 @@ addForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!currentCard) return;
   showError(add.error, null);
-  const quantity = Number.parseInt(add.qty.value, 10);
+  const graded = add.graded.checked;
+  const quantity = graded ? 1 : Number.parseInt(add.qty.value, 10);
   if (!Number.isInteger(quantity) || quantity < 1) {
     showError(add.error, new Error('Quantity must be at least 1.'));
     return;
   }
+  const body = { game: search.game, cardId: currentCard.id, printingId: selectedPrinting(), quantity };
+  if (graded) {
+    if (!add.company.value) {
+      showError(add.error, new Error('Choose the grading company.'));
+      return;
+    }
+    if (!add.cert.value.trim()) {
+      showError(add.error, new Error('Enter the certification number.'));
+      add.cert.focus();
+      return;
+    }
+    Object.assign(body, { graded: true, gradingCompanyId: Number(add.company.value), certNumber: add.cert.value.trim() });
+  }
   add.submit.disabled = true;
+  if (isDeck) {
+    try {
+      const detail = await api(`/decks/${storageId}/cards`, { method: 'POST', body: { cardId: currentCard.id, quantity } });
+      owned = detail.lines;
+      toast(`Added ${quantity} × ${currentCard.name} to the deck list (${detail.deck.totalCards} cards).`, 'success');
+      dialog.close();
+      refreshOwnedBadge(currentCard.id);
+    } catch (err) {
+      showError(add.error, err);
+    } finally {
+      add.submit.disabled = false;
+    }
+    return;
+  }
   try {
-    const { entry } = await api(`/storage/${storageId}/cards`, {
-      method: 'POST',
-      body: { game: search.game, cardId: currentCard.id, printingId: selectedPrinting(), quantity },
-    });
+    const { entry } = await api(`/storage/${storageId}/cards`, { method: 'POST', body });
     owned = owned.filter((e) => e.id !== entry.id).concat(entry);
-    toast(`Added ${quantity} × ${entry.name} (${entry.printing}).`, 'success');
+    toast(entry.grading
+      ? `Added ${entry.name} (${entry.printing}), ${entry.grading.company} ${entry.grading.certNumber}.`
+      : `Added ${quantity} × ${entry.name} (${entry.printing}).`, 'success');
     dialog.close();
     refreshOwnedBadge(entry.cardId);
   } catch (err) {
@@ -256,14 +323,30 @@ search.set = params.get('set') ?? '';
 els.q.value = search.q;
 
 try {
-  const [{ storage }, { entries }, { games }] = await Promise.all([
-    api(`/storage/${storageId}`),
-    api(`/storage/${storageId}/cards`),
-    api('/games'),
-  ]);
-  els.storageName.textContent = storage.name;
-  document.title = `Add cards to ${storage.name} · TCG Collection`;
-  owned = entries;
+  let games;
+  if (isDeck) {
+    const [detail, gameList] = await Promise.all([api(`/decks/${storageId}`), api('/games')]);
+    // A deck belongs to one game, so only that game is searchable.
+    games = gameList.games.filter((g) => g.id === detail.deck.game);
+    els.storageName.textContent = `${detail.deck.name} (deck list)`;
+    document.title = `Add cards to ${detail.deck.name} · TCG Collection`;
+    owned = detail.lines;
+  } else {
+    const [{ storage }, { entries }, gameList, { companies }] = await Promise.all([
+      api(`/storage/${storageId}`),
+      api(`/storage/${storageId}/cards`),
+      api('/games'),
+      api('/grading-companies'),
+    ]);
+    add.company.replaceChildren(
+      h('option', { value: '' }, companies.length ? 'Choose…' : 'No grading companies set up'),
+      ...companies.map((c) => h('option', { value: c.id }, c.name)),
+    );
+    els.storageName.textContent = storage.name;
+    document.title = `Add cards to ${storage.name} · TCG Collection`;
+    owned = entries;
+    games = gameList.games;
+  }
 
   els.game.replaceChildren(...games.map((g) => h('option', { value: g.id }, g.name)));
   search.game = games.some((g) => g.id === params.get('game')) ? params.get('game') : games[0].id;
@@ -274,7 +357,7 @@ try {
   if (search.q || search.set) runSearch();
   else els.q.focus();
 } catch (err) {
-  els.storageName.textContent = 'unknown storage area';
+  els.storageName.textContent = isDeck ? 'unknown deck' : 'unknown storage area';
   els.form.hidden = true;
   showError(els.error, err);
 }

@@ -53,12 +53,22 @@ The database is written to `./data/`.
 ## Concepts
 
 - **Users** – each user has their own private storage areas. Only the administrator can create users
-  (on the **Users** page). Administrators cannot see other users' storage either.
-- **Storage areas** – physical locations you define (type: bulk box, binder, deck or other).
+  (on the **Admin** page). Administrators cannot see other users' storage either.
+- **Storage areas** – physical locations you define (type: bulk box, binder or other). Areas of type **Deck** are
+  created automatically with a deck and hold the physical cards in that deck.
+- **Decks** – a deck *list* (not physical cards). Cards can be added one at a time or pasted in the standard export
+  format (`Pokémon: 20` / `4 Slowpoke SCR 57` …). Pokémon rules: at most 4 cards with the same name (Basic Energy is
+  unlimited). **Build deck from collection** previews, then moves, matching ungraded cards from non-deck storage areas
+  into the deck's storage area: a Pokémon line needs the same name *and set*; Trainer and Energy lines only need the
+  same name. A deck can only be deleted once its storage area is empty.
 - **Cards** – identified by game + card id. Every card belongs to exactly one **set**; cards with the same name in
   different sets are different cards.
 - **Printings** – the variant of a card (normal, reverse holo, holo, 1st edition, stamped, …), as defined by the data
   provider. Each storage area records a quantity per card *per printing*.
+- **Graded cards** – a card can be marked as graded with a grading company and certification number. Each slab is
+  recorded individually (quantity 1), and the cert number links to the company's online lookup. Grading companies
+  (PSA, BGS, CGC and Ace to start with) are managed by the administrator on the **Admin** page; in a lookup link,
+  `{cert}` is replaced by the certification number.
 
 ## Project layout
 
@@ -68,10 +78,13 @@ src/
   config.js            Environment configuration
   db.js                SQLite (node:sqlite) connection + migrations
   auth.js              Password hashing, sessions, admin bootstrap
-  routes/              JSON API: auth, admin, storage, games (catalog)
+  grading.js           Grading companies and cert lookup links
+  collection.js        Shared helpers: card snapshots, moving copies between storage areas
+  routes/              JSON API: auth, admin, storage, decks, games (catalog)
   games/
     index.js           Game registry + provider interface
-    pokemon-tcgdex.js  Pokémon provider backed by TCGdex
+    names.js           Card-name normalisation for comparisons
+    pokemon-tcgdex.js  Pokémon provider backed by TCGdex, incl. deck rules and deck-list parsing
 public/
   pages/               HTML pages
   static/              CSS and page scripts (no framework, no image assets)
@@ -80,7 +93,9 @@ public/
 ### Adding another game
 
 1. Create `src/games/<game>.js` exporting `{ id, name, source, listSets, searchCards, getCard }`
-   (see the shapes documented in `src/games/index.js`).
+   (see the shapes documented in `src/games/index.js`). For deck support also export a `deck` object with that game's
+   rules (`maxCopies`, `deckSize`, `sections`, `describeCard`, `physicalKeys`, `parseList`, `resolveLine`,
+   `formatList`); see the Pokémon provider for an example.
 2. Register it in the `games` array in `src/games/index.js`.
 3. If its images come from a new host, add that host to `img-src` in the Content-Security-Policy in `src/server.js`.
 
@@ -95,10 +110,19 @@ All endpoints are under `/api` and use JSON. State-changing requests must send `
 | `POST /auth/login` · `POST /auth/logout`      | Sign in / out (session cookie)                |
 | `GET /auth/me` · `POST /auth/password`        | Current user · change own password            |
 | `GET/POST /admin/users` · `DELETE /admin/users/:id` | User management (admin only)            |
+| `GET/POST /admin/grading-companies` · `PATCH/DELETE /admin/grading-companies/:id` | Grading companies (admin only) |
+| `GET /grading-companies`                      | Grading companies (any signed-in user)        |
 | `GET/POST /storage`                           | List / create own storage areas               |
 | `GET/PATCH/DELETE /storage/:id`               | One storage area                              |
-| `GET/POST /storage/:id/cards`                 | Contents / add cards (`game, cardId, printingId, quantity`) |
+| `GET/POST /storage/:id/cards`                 | Contents / add cards (`game, cardId, printingId, quantity`, or `graded, gradingCompanyId, certNumber`) |
 | `PATCH/DELETE /storage/:id/cards/:entryId`    | Change quantity (0 removes) / remove          |
+| `POST /storage/:id/cards/:entryId/move`       | Move copies to another of your storage areas (`toStorageId, quantity`) |
+| `GET /collection`                             | Every card in all of your storage areas, with its storage area |
+| `GET/POST /decks` · `GET/PATCH/DELETE /decks/:id` | Decks (creating one also creates its Deck storage area) |
+| `POST /decks/:id/cards` · `PATCH/DELETE /decks/:id/cards/:lineId` | Edit the deck list (`cardId, quantity`) |
+| `POST /decks/:id/import`                      | Import pasted list (`text, replace`); all-or-nothing, returns `problems` |
+| `GET /decks/:id/export`                       | Deck list as text                             |
+| `POST /decks/:id/build`                       | Build from collection (`dryRun: true` previews) |
 | `GET /games`                                  | Supported games                               |
 | `GET /games/:game/sets`                       | Sets, grouped by series                       |
 | `GET /games/:game/cards?q=&set=&page=`        | Search cards                                  |

@@ -17,6 +17,7 @@
           <span class="badge" id="storage-kind" hidden></span>
         </div>
         <p class="muted" id="storage-desc"></p>
+        <p class="deck-link" id="storage-deck" hidden></p>
         <p class="stats" id="storage-stats"></p>
       </div>
       <div class="head-actions">
@@ -61,6 +62,45 @@
         <button class="btn btn-primary" type="submit">Save</button>
       </div>
     </form>
+  </dialog>
+  <dialog class="dialog dialog-wide" id="card-dialog" aria-labelledby="card-title">
+    <div class="dialog-body add-layout">
+      <div class="add-image">
+        <img id="card-image" alt="">
+      </div>
+      <div class="add-details form">
+        <div>
+          <h2 class="dialog-title" id="card-title">Card</h2>
+          <p class="muted" id="card-meta"></p>
+        </div>
+        <dl class="summary-list" id="card-summary"></dl>
+
+        <form id="move-form" class="move-box form" novalidate>
+          <h3 class="move-title">Move to another storage area</h3>
+          <p class="muted small" id="move-none" hidden>You have no other storage areas yet. Create one from the Storage page.</p>
+          <div class="move-fields" id="move-fields">
+            <label class="field">
+              <span class="field-label">Move to</span>
+              <select name="toStorageId" id="move-target"></select>
+            </label>
+            <div class="field" id="move-qty-field">
+              <label class="field-label" for="move-qty">Copies</label>
+              <div class="stepper">
+                <button type="button" class="btn btn-ghost stepper-btn" data-step="-1" aria-label="Fewer copies">&minus;</button>
+                <input type="number" name="quantity" id="move-qty" min="1" value="1" inputmode="numeric">
+                <button type="button" class="btn btn-ghost stepper-btn" data-step="1" aria-label="More copies">+</button>
+              </div>
+              <button type="button" class="link-btn small" id="move-all">Move all</button>
+            </div>
+          </div>
+          <p class="form-error" id="move-error" role="alert" hidden></p>
+          <div class="dialog-actions">
+            <button class="btn btn-ghost" type="button" data-close>Close</button>
+            <button class="btn btn-primary" type="submit" id="move-submit">Move</button>
+          </div>
+        </form>
+      </div>
+    </div>
   </dialog>
   <script type="module" src="/static/pages/storage.js"></script>
 </body>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Users · TCG Collection</title>
+  <title>Admin · TCG Collection</title>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -11,13 +11,15 @@
   <main class="container container-narrow">
     <div class="page-head">
       <div>
-        <h1>Users</h1>
-        <p class="muted">Create accounts for people who should be able to sign in. Each user's storage areas are private to them, including from administrators.</p>
+        <h1>Administration</h1>
+        <p class="muted">Manage who can sign in and the grading companies available to everyone.</p>
       </div>
     </div>
 
+    <h2 class="section-title">Users</h2>
+    <p class="muted section-intro">Each user's storage areas are private to them, including from administrators.</p>
     <section class="panel">
-      <h2>Create user</h2>
+      <h3>Create user</h3>
       <form id="user-form" class="form form-inline" novalidate>
         <label class="field">
           <span class="field-label">Username</span>
@@ -33,7 +35,7 @@
     </section>
 
     <section class="panel">
-      <h2>All users</h2>
+      <h3>All users</h3>
       <div class="table-wrap">
         <table class="table">
           <thead><tr><th>Username</th><th>Role</th><th>Created</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
@@ -41,7 +43,54 @@
         </table>
       </div>
     </section>
+
+    <h2 class="section-title">Grading companies</h2>
+    <p class="muted section-intro">Offered when a card is marked as graded. In the lookup link, write <code>{cert}</code> where the certification number goes, e.g. <code>https://www.psacard.com/cert/{cert}/psa</code>. Leave it blank if the company has no online lookup.</p>
+    <section class="panel">
+      <h3>Add grading company</h3>
+      <form id="company-form" class="form form-inline" novalidate>
+        <label class="field field-narrow">
+          <span class="field-label">Name</span>
+          <input name="name" autocomplete="off" required maxlength="40">
+        </label>
+        <label class="field field-wide">
+          <span class="field-label">Certificate lookup link <span class="muted">(optional)</span></span>
+          <input name="certUrlTemplate" type="url" autocomplete="off" maxlength="300" placeholder="https://example.com/cert/{cert}">
+        </label>
+        <button class="btn btn-primary" type="submit">Add company</button>
+      </form>
+      <p class="form-error" id="company-error" role="alert" hidden></p>
+    </section>
+
+    <section class="panel">
+      <h3>All grading companies</h3>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Name</th><th>Lookup link</th><th>Graded cards</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+          <tbody id="company-rows"></tbody>
+        </table>
+      </div>
+    </section>
   </main>
+
+  <dialog class="dialog" id="company-dialog">
+    <form id="company-edit-form" class="dialog-body form" novalidate>
+      <h2 class="dialog-title">Edit grading company</h2>
+      <label class="field">
+        <span class="field-label">Name</span>
+        <input name="name" required maxlength="40">
+      </label>
+      <label class="field">
+        <span class="field-label">Certificate lookup link <span class="muted">(use {cert} for the number)</span></span>
+        <input name="certUrlTemplate" type="url" maxlength="300">
+      </label>
+      <p class="form-error" id="company-edit-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" type="button" data-close>Cancel</button>
+        <button class="btn btn-primary" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
   <script type="module" src="/static/pages/admin.js"></script>
 </body>
 </html>

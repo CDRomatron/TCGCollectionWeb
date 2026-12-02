@@ -1,7 +1,9 @@
 export class HttpError extends Error {
-  constructor(status, message) {
+  /** `problems` is an optional list of { lineNo?, text?, message } shown alongside the error. */
+  constructor(status, message, problems = undefined) {
     super(message);
     this.status = status;
+    this.problems = problems;
   }
 }
 

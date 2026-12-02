@@ -3,6 +3,8 @@ import db, { transaction } from '../db.js';
 import { asyncHandler, HttpError } from '../errors.js';
 import { requireUser } from '../auth.js';
 import { getGame } from '../games/index.js';
+import { buildCertUrl, getCompany, validateCertNumber } from '../grading.js';
+import { MAX_QUANTITY, saveCard, moveCopies } from '../collection.js';
 
 /**
  * Storage areas and their contents. Every query is scoped to the signed-in user;
@@ -11,8 +13,9 @@ import { getGame } from '../games/index.js';
 const router = Router();
 router.use(requireUser);
 
+// "deck" storage areas exist, but are only created alongside a deck (see routes/decks.js).
 export const STORAGE_KINDS = ['bulk', 'binder', 'deck', 'other'];
-const MAX_QUANTITY = 100000;
+export const SELECTABLE_KINDS = ['bulk', 'binder', 'other'];
 
 function parseId(value) {
   const id = Number(value);
@@ -20,14 +23,16 @@ function parseId(value) {
   return id;
 }
 
-function ownedStorage(userId, storageId) {
-  const row = db.prepare('SELECT * FROM storage_areas WHERE id = ? AND user_id = ?')
+export function ownedStorage(userId, storageId) {
+  const row = db.prepare(`SELECT s.*, d.id AS deck_id FROM storage_areas s
+    LEFT JOIN decks d ON d.storage_id = s.id
+    WHERE s.id = ? AND s.user_id = ?`)
     .get(parseId(storageId), userId);
   if (!row) throw new HttpError(404, 'Storage area not found.');
   return row;
 }
 
-function validateStorageInput(body, partial = false) {
+function validateStorageInput(body, partial = false, current = null) {
   const out = {};
   if (!partial || body?.name !== undefined) {
     const name = String(body?.name ?? '').trim();
@@ -36,7 +41,16 @@ function validateStorageInput(body, partial = false) {
   }
   if (!partial || body?.kind !== undefined) {
     const kind = String(body?.kind ?? 'other');
-    if (!STORAGE_KINDS.includes(kind)) throw new HttpError(400, 'Unknown storage type.');
+    // Keeping an existing kind is always fine (e.g. older "deck" areas); new choices are limited.
+    const unchanged = current && current.kind === kind;
+    if (!unchanged && !SELECTABLE_KINDS.includes(kind)) {
+      throw new HttpError(400, kind === 'deck'
+        ? 'Deck storage areas are created automatically when you create a deck.'
+        : 'Unknown storage type.');
+    }
+    if (current?.deck_id && kind !== current.kind) {
+      throw new HttpError(400, 'The storage area of a deck is always of type Deck.');
+    }
     out.kind = kind;
   }
   if (!partial || body?.description !== undefined) {
@@ -65,12 +79,14 @@ const storageView = (row) => ({
   updatedAt: row.updated_at,
   totalCards: row.total_cards ?? 0,
   uniqueCards: row.unique_cards ?? 0,
+  deckId: row.deck_id ?? null,
 });
 
 const STORAGE_WITH_COUNTS = `
   SELECT s.*,
          COALESCE(SUM(e.quantity), 0) AS total_cards,
-         COUNT(e.id)                  AS unique_cards
+         COUNT(e.id)                  AS unique_cards,
+         (SELECT d.id FROM decks d WHERE d.storage_id = s.id) AS deck_id
   FROM storage_areas s
   LEFT JOIN collection_entries e ON e.storage_id = s.id
 `;
@@ -80,7 +96,7 @@ const STORAGE_WITH_COUNTS = `
 router.get('/', (req, res) => {
   const rows = db.prepare(`${STORAGE_WITH_COUNTS} WHERE s.user_id = ? GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
     .all(req.user.id);
-  res.json({ kinds: STORAGE_KINDS, storage: rows.map(storageView) });
+  res.json({ kinds: SELECTABLE_KINDS, storage: rows.map(storageView) });
 });
 
 router.post('/', (req, res) => {
@@ -99,22 +115,35 @@ router.get('/:id', (req, res) => {
 
 router.patch('/:id', (req, res) => {
   const storage = ownedStorage(req.user.id, req.params.id);
-  const input = validateStorageInput(req.body, true);
+  const input = validateStorageInput(req.body, true, storage);
   const merged = { ...storage, ...input };
-  db.prepare(`UPDATE storage_areas SET name = ?, kind = ?, description = ?, updated_at = datetime('now')
-              WHERE id = ? AND user_id = ?`)
-    .run(merged.name, merged.kind, merged.description, storage.id, req.user.id);
+  transaction(() => {
+    db.prepare(`UPDATE storage_areas SET name = ?, kind = ?, description = ?, updated_at = datetime('now')
+                WHERE id = ? AND user_id = ?`)
+      .run(merged.name, merged.kind, merged.description, storage.id, req.user.id);
+    // A deck and its storage area share a name.
+    if (storage.deck_id) {
+      db.prepare(`UPDATE decks SET name = ?, updated_at = datetime('now') WHERE id = ?`).run(merged.name, storage.deck_id);
+    }
+  });
   const row = db.prepare(`${STORAGE_WITH_COUNTS} WHERE s.id = ? GROUP BY s.id`).get(storage.id);
   res.json({ storage: storageView(row) });
 });
 
 router.delete('/:id', (req, res) => {
   const storage = ownedStorage(req.user.id, req.params.id);
+  if (storage.deck_id) {
+    throw new HttpError(400, 'This storage area belongs to a deck. Delete the deck instead.');
+  }
   db.prepare('DELETE FROM storage_areas WHERE id = ? AND user_id = ?').run(storage.id, req.user.id);
   res.json({ ok: true });
 });
 
 // --- Contents ---------------------------------------------------------------
+
+function cardExtras(row) {
+  try { return JSON.parse(row.data_json || '{}'); } catch { return {}; }
+}
 
 const entryView = (row) => ({
   id: row.id,
@@ -125,23 +154,47 @@ const entryView = (row) => ({
   setName: row.set_name,
   number: row.number,
   image: row.image,
+  imageLarge: cardExtras(row).imageLarge ?? row.image,
+  rarity: cardExtras(row).rarity ?? null,
   printingId: row.printing_id,
   printing: row.printing_label,
   quantity: row.quantity,
+  storageId: row.storage_id,
+  storageName: row.storage_name,
+  storageKind: row.storage_kind,
+  grading: row.grading_company_id ? {
+    companyId: row.grading_company_id,
+    company: row.grading_company_name,
+    certNumber: row.cert_number,
+    certUrl: buildCertUrl(row.grading_cert_url_template, row.cert_number),
+  } : null,
   updatedAt: row.updated_at,
 });
 
 const ENTRY_SELECT = `
-  SELECT e.*, c.name, c.set_id, c.set_name, c.number, c.image
+  SELECT e.*, c.name, c.set_id, c.set_name, c.number, c.image, c.data_json,
+         g.name AS grading_company_name, g.cert_url_template AS grading_cert_url_template,
+         s.name AS storage_name, s.kind AS storage_kind
   FROM collection_entries e
+  JOIN storage_areas s ON s.id = e.storage_id
   JOIN cards c ON c.game = e.game AND c.card_id = e.card_id
+  LEFT JOIN grading_companies g ON g.id = e.grading_company_id
 `;
+
+const ENTRY_ORDER = `
+  ORDER BY c.set_name COLLATE NOCASE, CAST(c.number AS INTEGER), c.number, c.name, e.printing_label,
+           e.grading_company_id IS NOT NULL, g.name, e.cert_number`;
+
+/** Every card in all of the signed-in user's storage areas ("Full collection"). */
+export function listCollection(req, res) {
+  const rows = db.prepare(`${ENTRY_SELECT} WHERE s.user_id = ? ${ENTRY_ORDER}, s.name COLLATE NOCASE`)
+    .all(req.user.id);
+  res.json({ entries: rows.map(entryView) });
+}
 
 router.get('/:id/cards', (req, res) => {
   const storage = ownedStorage(req.user.id, req.params.id);
-  const rows = db.prepare(`${ENTRY_SELECT} WHERE e.storage_id = ?
-    ORDER BY c.set_name COLLATE NOCASE, CAST(c.number AS INTEGER), c.number, c.name, e.printing_label`)
-    .all(storage.id);
+  const rows = db.prepare(`${ENTRY_SELECT} WHERE e.storage_id = ? ${ENTRY_ORDER}`).all(storage.id);
   res.json({ entries: rows.map(entryView) });
 });
 
@@ -150,8 +203,24 @@ router.post('/:id/cards', asyncHandler(async (req, res) => {
   const game = getGame(req.body?.game ?? 'pokemon');
   const cardId = String(req.body?.cardId ?? '').trim();
   const printingId = String(req.body?.printingId ?? '').trim();
-  const quantity = parseQuantity(req.body?.quantity ?? 1);
+  const graded = req.body?.graded === true;
+  // A graded card is one specific slab, so it is always recorded individually.
+  const quantity = graded ? 1 : parseQuantity(req.body?.quantity ?? 1);
   if (!cardId) throw new HttpError(400, 'cardId is required.');
+
+  let company = null;
+  let certNumber = null;
+  if (graded) {
+    if (!req.body?.gradingCompanyId) throw new HttpError(400, 'Choose the grading company.');
+    company = getCompany(req.body.gradingCompanyId);
+    certNumber = validateCertNumber(req.body?.certNumber);
+    // The same slab cannot be in two places at once (checked within this user's own storage only).
+    const dup = db.prepare(`SELECT s.name FROM collection_entries e
+      JOIN storage_areas s ON s.id = e.storage_id
+      WHERE s.user_id = ? AND e.grading_company_id = ? AND e.cert_number = ? COLLATE NOCASE`)
+      .get(req.user.id, company.id, certNumber);
+    if (dup) throw new HttpError(409, `${company.name} cert ${certNumber} is already recorded in “${dup.name}”.`);
+  }
 
   // Always confirm the card and printing against the provider rather than trusting the client.
   const card = await game.getCard(cardId);
@@ -160,18 +229,18 @@ router.post('/:id/cards', asyncHandler(async (req, res) => {
   if (!printing) throw new HttpError(400, 'That printing does not exist for this card.');
 
   const entryId = transaction(() => {
-    db.prepare(`
-      INSERT INTO cards (game, card_id, name, set_id, set_name, number, image, data_json, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-      ON CONFLICT (game, card_id) DO UPDATE SET
-        name = excluded.name, set_id = excluded.set_id, set_name = excluded.set_name,
-        number = excluded.number, image = excluded.image, data_json = excluded.data_json,
-        updated_at = excluded.updated_at`)
-      .run(game.id, card.id, card.name, card.setId, card.setName, card.number, card.image,
-        JSON.stringify({ imageLarge: card.imageLarge, rarity: card.rarity, category: card.category }));
+    saveCard(game.id, card);
+
+    if (graded) {
+      const info = db.prepare(`INSERT INTO collection_entries
+        (storage_id, game, card_id, printing_id, printing_label, quantity, grading_company_id, cert_number)
+        VALUES (?, ?, ?, ?, ?, 1, ?, ?)`)
+        .run(storage.id, game.id, card.id, printing.id, printing.label, company.id, certNumber);
+      return info.lastInsertRowid;
+    }
 
     const existing = db.prepare(`SELECT id, quantity FROM collection_entries
-      WHERE storage_id = ? AND game = ? AND card_id = ? AND printing_id = ?`)
+      WHERE storage_id = ? AND game = ? AND card_id = ? AND printing_id = ? AND grading_company_id IS NULL`)
       .get(storage.id, game.id, card.id, printing.id);
     if (existing) {
       const total = existing.quantity + quantity;
@@ -201,6 +270,9 @@ router.patch('/:id/cards/:entryId', (req, res) => {
   const storage = ownedStorage(req.user.id, req.params.id);
   const entry = ownedEntry(storage.id, req.params.entryId);
   const quantity = parseQuantity(req.body?.quantity, { allowZero: true });
+  if (entry.grading_company_id && quantity > 1) {
+    throw new HttpError(400, 'Graded cards are recorded one per certificate. Add each slab separately.');
+  }
   if (quantity === 0) {
     db.prepare('DELETE FROM collection_entries WHERE id = ?').run(entry.id);
     return res.json({ entry: null });
@@ -208,6 +280,33 @@ router.patch('/:id/cards/:entryId', (req, res) => {
   db.prepare(`UPDATE collection_entries SET quantity = ?, updated_at = datetime('now') WHERE id = ?`)
     .run(quantity, entry.id);
   res.json({ entry: entryView(db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).get(entry.id)) });
+});
+
+/**
+ * Move some or all copies of an entry to another of the user's storage areas.
+ * Ungraded copies merge into the destination's matching card + printing; a graded slab moves as-is.
+ */
+router.post('/:id/cards/:entryId/move', (req, res) => {
+  const storage = ownedStorage(req.user.id, req.params.id);
+  const entry = ownedEntry(storage.id, req.params.entryId);
+  if (!req.body?.toStorageId) throw new HttpError(400, 'Choose a storage area to move to.');
+  const target = ownedStorage(req.user.id, req.body.toStorageId);
+  if (target.id === storage.id) throw new HttpError(400, 'Choose a different storage area to move to.');
+
+  const quantity = entry.grading_company_id ? 1 : parseQuantity(req.body?.quantity ?? entry.quantity);
+  if (quantity > entry.quantity) {
+    throw new HttpError(400, `There ${entry.quantity === 1 ? 'is' : 'are'} only ${entry.quantity} here to move.`);
+  }
+
+  const result = transaction(() => moveCopies(entry, target, quantity));
+
+  const view = (id) => (id ? entryView(db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).get(id)) : null);
+  res.json({
+    moved: quantity,
+    to: { id: target.id, name: target.name },
+    entry: view(result.sourceId), // what is left here (null if none)
+    targetEntry: view(result.targetId),
+  });
 });
 
 router.delete('/:id/cards/:entryId', (req, res) => {

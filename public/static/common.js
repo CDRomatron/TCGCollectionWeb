@@ -16,7 +16,11 @@ export async function api(path, { method = 'GET', body } = {}) {
     location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
     throw new Error('Signed out');
   }
-  if (!res.ok) throw new Error(data?.error || `Request failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(data?.error || `Request failed (${res.status})`);
+    err.problems = data?.problems; // per-line details, e.g. from a deck-list import
+    throw err;
+  }
   return data;
 }
 
@@ -78,7 +82,7 @@ export async function initPage(active) {
       h('a', { href: '/', class: 'brand' }, h('span', { class: 'brand-mark', 'aria-hidden': 'true' }), 'TCG Collection'),
       h('nav', { class: 'nav', 'aria-label': 'Main' },
         link('/', 'Storage', 'storage'),
-        user.isAdmin ? link('/admin', 'Users', 'admin') : null,
+        user.isAdmin ? link('/admin', 'Admin', 'admin') : null,
         link('/account', user.username, 'account'),
         h('button', {
           type: 'button',

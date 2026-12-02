@@ -58,6 +58,22 @@
           <div id="printing-options" class="choice-list"></div>
         </fieldset>
         <div class="field">
+          <label class="check">
+            <input type="checkbox" name="graded" id="add-graded">
+            <span>Graded</span>
+          </label>
+          <div class="graded-fields" id="graded-fields" hidden>
+            <label class="field">
+              <span class="field-label">Grading company</span>
+              <select name="gradingCompanyId" id="add-company"></select>
+            </label>
+            <label class="field">
+              <span class="field-label">Certification number</span>
+              <input name="certNumber" id="add-cert" maxlength="40" autocomplete="off" inputmode="text" placeholder="e.g. 12345678">
+            </label>
+          </div>
+        </div>
+        <div class="field" id="qty-field">
           <label class="field-label" for="add-qty">Quantity</label>
           <div class="stepper">
             <button type="button" class="btn btn-ghost stepper-btn" data-step="-1" aria-label="Decrease quantity">&minus;</button>
@@ -65,6 +81,7 @@
             <button type="button" class="btn btn-ghost stepper-btn" data-step="1" aria-label="Increase quantity">+</button>
           </div>
         </div>
+        <p class="muted small" id="graded-note" hidden>Graded cards are recorded one slab at a time, each with its own certification number.</p>
         <p class="muted small" id="already-have"></p>
         <p class="form-error" id="add-error" role="alert" hidden></p>
         <div class="dialog-actions">

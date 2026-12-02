@@ -9,7 +9,7 @@ const dialog = wireDialog(document.getElementById('storage-dialog'));
 const form = document.getElementById('storage-form');
 const formError = document.getElementById('storage-error');
 
-let kinds = ['bulk', 'binder', 'deck', 'other'];
+let kinds = ['bulk', 'binder', 'other'];
 
 function storageTile(s) {
   return h('a', { href: `/storage/${s.id}`, class: `storage-tile kind-${s.kind}` },
@@ -35,12 +35,24 @@ function render(storage) {
   if (!storage.length) {
     list.replaceChildren(h('div', { class: 'empty' },
       h('h2', {}, 'No storage areas yet'),
-      h('p', { class: 'muted' }, 'Create one for each place you keep cards: a bulk box, a binder, a deck box…'),
+      h('p', { class: 'muted' }, 'Create one for each place you keep cards: a bulk box, a binder… (deck boxes are made by creating a deck below).'),
       h('button', { class: 'btn btn-primary', type: 'button', onclick: openDialog }, 'Create your first storage area'),
     ));
     return;
   }
-  list.replaceChildren(...storage.map(storageTile));
+  list.replaceChildren(collectionTile(storage, total), ...storage.map(storageTile));
+}
+
+function collectionTile(storage, total) {
+  return h('a', { href: '/collection', class: 'storage-tile storage-tile-all' },
+    h('div', { class: 'storage-tile-top' }, h('span', { class: 'badge' }, 'Everything')),
+    h('h2', { class: 'storage-tile-name' }, 'Full collection'),
+    h('p', { class: 'storage-tile-desc' }, 'Every card across all your storage areas.'),
+    h('p', { class: 'storage-tile-stats' },
+      h('strong', {}, pluralize(total, 'card')),
+      h('span', { class: 'muted' }, ` · ${pluralize(storage.length, 'storage area')}`),
+    ),
+  );
 }
 
 function openDialog() {
@@ -79,5 +91,75 @@ form.addEventListener('submit', async (event) => {
   }
 });
 
+// --- Decks --------------------------------------------------------------------
+
+const deckList = document.getElementById('deck-list');
+const deckDialog = wireDialog(document.getElementById('deck-dialog'));
+const deckForm = document.getElementById('deck-form');
+const deckError = document.getElementById('deck-error');
+
+function openDeckDialog() {
+  deckForm.reset();
+  showError(deckError, null);
+  deckDialog.showModal();
+  deckForm.name.focus();
+}
+
+function deckTile(d) {
+  const pct = d.totalCards ? Math.round((d.inDeckBox / d.totalCards) * 100) : 0;
+  const complete = d.totalCards > 0 && d.inDeckBox >= d.totalCards;
+  const bar = h('span', { class: 'progress-bar' });
+  bar.style.width = `${pct}%`; // set via the DOM; inline style attributes are blocked by the CSP
+  return h('a', { href: `/decks/${d.id}`, class: 'storage-tile deck-tile' },
+    h('div', { class: 'storage-tile-top' },
+      h('span', { class: 'badge' }, 'Deck list'),
+      complete ? h('span', { class: 'status-pill status-ok' }, 'Built') : null,
+    ),
+    h('h2', { class: 'storage-tile-name' }, d.name),
+    h('p', { class: 'storage-tile-stats' },
+      h('strong', {}, pluralize(d.totalCards, 'card')),
+      h('span', { class: 'muted' }, ` in list · ${d.inDeckBox.toLocaleString()} in deck box`),
+    ),
+    h('div', {
+      class: 'progress', role: 'progressbar', 'aria-label': 'Cards in deck box',
+      'aria-valuemin': '0', 'aria-valuemax': String(d.totalCards), 'aria-valuenow': String(d.inDeckBox),
+    }, bar),
+  );
+}
+
+async function loadDecks() {
+  try {
+    const { decks } = await api('/decks');
+    deckList.removeAttribute('aria-busy');
+    deckList.replaceChildren(...(decks.length
+      ? decks.map(deckTile)
+      : [h('div', { class: 'empty' },
+        h('h2', {}, 'No decks yet'),
+        h('p', { class: 'muted' }, 'Create a deck, paste or build its list, then fill it from your collection.'),
+        h('button', { class: 'btn btn-primary', type: 'button', onclick: openDeckDialog }, 'Create your first deck'),
+      )]));
+  } catch (err) {
+    showError(pageError, err);
+  }
+}
+
+document.getElementById('new-deck-btn').addEventListener('click', openDeckDialog);
+
+deckForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  showError(deckError, null);
+  const name = deckForm.name.value.trim();
+  if (!name) {
+    showError(deckError, new Error('Give the deck a name.'));
+    return;
+  }
+  try {
+    const { deck } = await api('/decks', { method: 'POST', body: { name } });
+    location.href = `/decks/${deck.id}`;
+  } catch (err) {
+    showError(deckError, err);
+  }
+});
+
 await initPage('storage');
-await load();
+await Promise.all([load(), loadDecks()]);

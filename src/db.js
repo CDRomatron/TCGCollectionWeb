@@ -76,6 +76,88 @@ const migrations = [
   );
   CREATE INDEX collection_entries_card ON collection_entries(game, card_id);
   `,
+
+  // 2: Graded cards. Grading companies are managed by administrators; a graded entry is a
+  // single slab identified by company + certificate number.
+  `
+  CREATE TABLE grading_companies (
+    id                INTEGER PRIMARY KEY,
+    name              TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    -- Link to the company's certificate lookup; "{cert}" is replaced by the cert number.
+    cert_url_template TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  INSERT INTO grading_companies (name, cert_url_template) VALUES
+    ('PSA', 'https://www.psacard.com/cert/{cert}/psa'),
+    ('BGS', 'https://beckett.com/grading/card-lookup?item_id={cert}&item_type=BGS'),
+    ('CGC', 'https://www.cgccards.com/certlookup/{cert}/'),
+    ('Ace', 'https://acegrading.com/cert/{cert}');
+
+  -- Rebuild collection_entries: the old table-level UNIQUE would stop a graded and an
+  -- ungraded copy of the same card/printing sharing a storage area.
+  CREATE TABLE collection_entries_v2 (
+    id                 INTEGER PRIMARY KEY,
+    storage_id         INTEGER NOT NULL REFERENCES storage_areas(id) ON DELETE CASCADE,
+    game               TEXT NOT NULL,
+    card_id            TEXT NOT NULL,
+    printing_id        TEXT NOT NULL,
+    printing_label     TEXT NOT NULL,
+    quantity           INTEGER NOT NULL CHECK (quantity > 0),
+    grading_company_id INTEGER REFERENCES grading_companies(id) ON DELETE RESTRICT,
+    cert_number        TEXT,
+    created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (game, card_id) REFERENCES cards(game, card_id),
+    CHECK ((grading_company_id IS NULL) = (cert_number IS NULL)),
+    CHECK (grading_company_id IS NULL OR quantity = 1)
+  );
+  INSERT INTO collection_entries_v2
+    (id, storage_id, game, card_id, printing_id, printing_label, quantity, created_at, updated_at)
+    SELECT id, storage_id, game, card_id, printing_id, printing_label, quantity, created_at, updated_at
+    FROM collection_entries;
+  DROP TABLE collection_entries;
+  ALTER TABLE collection_entries_v2 RENAME TO collection_entries;
+
+  CREATE INDEX collection_entries_card ON collection_entries(game, card_id);
+  CREATE INDEX collection_entries_storage ON collection_entries(storage_id);
+  -- Ungraded copies of the same card + printing are merged into one row per storage area.
+  CREATE UNIQUE INDEX collection_entries_ungraded
+    ON collection_entries(storage_id, game, card_id, printing_id) WHERE grading_company_id IS NULL;
+  CREATE INDEX collection_entries_cert ON collection_entries(grading_company_id, cert_number);
+  `,
+
+  // 3: Decks. A deck is a list of cards to build (not physical cards). Each deck has its own
+  // storage area (kind 'deck') holding the physical copies currently in it.
+  `
+  CREATE TABLE decks (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    storage_id INTEGER NOT NULL UNIQUE REFERENCES storage_areas(id) ON DELETE CASCADE,
+    game       TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX decks_user ON decks(user_id);
+
+  CREATE TABLE deck_cards (
+    id         INTEGER PRIMARY KEY,
+    deck_id    INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+    game       TEXT NOT NULL,
+    card_id    TEXT NOT NULL,
+    quantity   INTEGER NOT NULL CHECK (quantity > 0),
+    -- Rules from the game provider, stored so they can be checked without calling it again:
+    section    TEXT NOT NULL,            -- e.g. pokemon / trainer / energy
+    set_code   TEXT NOT NULL DEFAULT '', -- code used in deck-list text, e.g. "SCR"
+    match_key  TEXT NOT NULL,            -- physical cards with this key fulfil the line
+    limit_key  TEXT,                     -- lines sharing this key share the copy limit; NULL = unlimited
+    position   INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (deck_id, game, card_id),
+    FOREIGN KEY (game, card_id) REFERENCES cards(game, card_id)
+  );
+  `,
 ];
 
 function migrate() {

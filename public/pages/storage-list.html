@@ -18,7 +18,32 @@
     </div>
     <p class="form-error" id="page-error" role="alert" hidden></p>
     <div id="storage-list" class="storage-grid" aria-busy="true"></div>
+
+    <div class="page-head page-head-section">
+      <div>
+        <h2 class="section-heading">Decks</h2>
+        <p class="muted">Deck lists to build. Each deck also gets a Deck storage area for the cards physically in it.</p>
+      </div>
+      <button class="btn btn-primary" id="new-deck-btn" type="button">New deck</button>
+    </div>
+    <div id="deck-list" class="storage-grid" aria-busy="true"></div>
   </main>
+
+  <dialog class="dialog" id="deck-dialog">
+    <form id="deck-form" class="dialog-body form" novalidate>
+      <h2 class="dialog-title">New deck</h2>
+      <label class="field">
+        <span class="field-label">Deck name</span>
+        <input name="name" maxlength="80" required placeholder="e.g. Psychic Kangaskhan">
+      </label>
+      <p class="muted small">A Deck storage area with the same name is created alongside it, for the physical cards in this deck.</p>
+      <p class="form-error" id="deck-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" type="button" data-close>Cancel</button>
+        <button class="btn btn-primary" type="submit">Create deck</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog class="dialog" id="storage-dialog">
     <form id="storage-form" class="dialog-body form" novalidate>

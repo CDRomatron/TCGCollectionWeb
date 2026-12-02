@@ -3,11 +3,13 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import config from './config.js';
 import { HttpError } from './errors.js';
-import { loadUser, ensureAdmin, purgeExpiredSessions } from './auth.js';
+import { loadUser, ensureAdmin, purgeExpiredSessions, requireUser } from './auth.js';
 import authRoutes from './routes/auth.js';
 import adminRoutes from './routes/admin.js';
-import storageRoutes from './routes/storage.js';
+import storageRoutes, { listCollection } from './routes/storage.js';
 import catalogRoutes from './routes/catalog.js';
+import deckRoutes from './routes/decks.js';
+import { listCompanies } from './grading.js';
 
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -63,7 +65,10 @@ app.get('/api/health', (_req, res) => res.json({ ok: true }));
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/storage', storageRoutes);
+app.get('/api/collection', requireUser, listCollection);
+app.use('/api/decks', deckRoutes);
 app.use('/api/games', catalogRoutes);
+app.get('/api/grading-companies', requireUser, (_req, res) => res.json({ companies: listCompanies() }));
 app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found.')));
 
 // --- Pages ------------------------------------------------------------------
@@ -82,6 +87,9 @@ app.get('/login', (req, res, next) => {
 app.get('/', page('storage-list.html'));
 app.get('/storage/:id', page('storage.html'));
 app.get('/storage/:id/add', page('add-cards.html'));
+app.get('/collection', page('storage.html'));
+app.get('/decks/:id', page('deck.html'));
+app.get('/decks/:id/add', page('add-cards.html'));
 app.get('/account', page('account.html'));
 app.get('/admin', page('admin.html', { admin: true }));
 app.get('/favicon.ico', (_req, res) => res.status(204).end());
@@ -100,7 +108,7 @@ app.use((err, req, res, _next) => {
     ? (status === 502 ? 'The card database is unavailable right now. Please try again shortly.' : 'Something went wrong.')
     : err.message;
   if (status >= 500) console.error(`[error] ${req.method} ${req.originalUrl}`, err);
-  res.status(status).json({ error: message });
+  res.status(status).json({ error: message, problems: err instanceof HttpError ? err.problems : undefined });
 });
 
 app.listen(config.port, () => {
