@@ -1,6 +1,6 @@
 import {
   api, h, initPage, showError, toast, wireDialog, fillKindSelect, confirmDialog, pluralize,
-  STORAGE_KIND_LABELS,
+  STORAGE_KIND_LABELS, currentGame, gameById, syncGame,
 } from '../common.js';
 
 // The same page shows one storage area (/storage/:id) or the whole collection (/collection).
@@ -14,6 +14,9 @@ const els = {
   entries: document.getElementById('entries'),
   filter: document.getElementById('filter'),
   sort: document.getElementById('sort'),
+  group: document.getElementById('group'),
+  collapseAll: document.getElementById('collapse-all'),
+  expandAll: document.getElementById('expand-all'),
   error: document.getElementById('page-error'),
 };
 const editDialog = wireDialog(document.getElementById('edit-dialog'));
@@ -38,7 +41,7 @@ function renderHeader() {
     document.title = 'Full collection · TCG Collection';
     els.name.textContent = 'Full collection';
     els.kind.hidden = true;
-    els.desc.textContent = 'Every card across all your storage areas.';
+    els.desc.textContent = `Every ${currentGame()?.name ?? ''} card across all your storage areas.`;
     els.desc.hidden = false;
     const total = entries.reduce((sum, e) => sum + e.quantity, 0);
     const areas = new Set(entries.map((e) => e.storageId)).size;
@@ -75,6 +78,104 @@ const sorters = {
   recent: (a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)),
   storage: (a, b) => collator.compare(a.storageName, b.storageName) || sorters.set(a, b),
 };
+
+// --- Grouping -----------------------------------------------------------------
+
+const GROUP_KEY = 'tcg.storageGroup';
+const NOT_KNOWN = 'Not known yet';
+els.group.value = localStorage.getItem(GROUP_KEY) ?? '';
+if (els.group.selectedIndex < 0) els.group.value = '';
+
+/** Group name of an entry, and the order groups are shown in, for the selected grouping. */
+function grouping(mode) {
+  const order = gameById(storage?.game ?? currentGame()?.id)?.groupings ?? {};
+  if (mode === 'set') {
+    return { of: (e) => e.setName || NOT_KNOWN, compare: (a, b) => collator.compare(a, b) };
+  }
+  const field = mode === 'type' ? 'typeGroup' : 'colourGroup';
+  const list = order[mode] ?? [];
+  // Known groups in the game's order, anything unexpected after them, cards still being looked up last.
+  const rank = (name) => (name === NOT_KNOWN ? 1e6 : list.includes(name) ? list.indexOf(name) : 1e5);
+  return { of: (e) => e[field] || NOT_KNOWN, compare: (a, b) => rank(a) - rank(b) || collator.compare(a, b) };
+}
+
+// Collapsed groups, per grouping (shared by all storage areas, so e.g. "Land" stays collapsed everywhere).
+const collapsedKey = (mode) => `tcg.collapsedGroups.${mode}`;
+function collapsedGroups(mode) {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(collapsedKey(mode))) ?? []);
+  } catch {
+    return new Set();
+  }
+}
+function saveCollapsed(mode, set) {
+  localStorage.setItem(collapsedKey(mode), JSON.stringify([...set]));
+}
+
+// Card counts of every set of the game, for "owned / in set" on set headings. Loaded when first needed.
+let setCounts = null;
+let setCountsGame = null;
+async function loadSetCounts(game) {
+  if (setCountsGame === game) return;
+  setCountsGame = game;
+  try {
+    const { sets } = await api(`/games/${encodeURIComponent(game)}/sets`);
+    setCounts = new Map(sets.filter((s) => s.cardCount).map((s) => [s.id, s.cardCount]));
+  } catch {
+    setCounts = new Map(); // completion is a nice-to-have; the groups still work without it
+  }
+  if (els.group.value === 'set') renderEntries();
+}
+
+/** "55 / 120" for a set heading: different cards owned here (any printing or language) out of the set's size. */
+function setCompletion(items) {
+  const setId = items[0]?.setId;
+  const size = setCounts?.get(setId);
+  if (!size) return null;
+  const owned = new Set(entries.filter((e) => e.setId === setId).map((e) => e.cardId)).size;
+  const done = owned >= size;
+  return h('span', {
+    class: `set-progress${done ? ' set-progress-done' : ''}`,
+    title: `${owned.toLocaleString()} of the ${size.toLocaleString()} cards in this set`,
+  }, `${owned.toLocaleString()} / ${size.toLocaleString()}`);
+}
+
+/** A group: a heading that collapses it, then its tiles (only built while it is expanded). */
+function groupBlock(mode, name, items, collapsed) {
+  const total = items.reduce((sum, e) => sum + e.quantity, 0);
+  const body = h('div', { class: 'grid-group-body', hidden: collapsed });
+  if (!collapsed) body.append(...items.map(entryTile));
+  const toggle = h('button', {
+    type: 'button', class: 'grid-group-toggle', 'aria-expanded': String(!collapsed),
+    onclick: () => {
+      const set = collapsedGroups(mode);
+      const nowCollapsed = toggle.getAttribute('aria-expanded') === 'true';
+      if (nowCollapsed) set.add(name); else set.delete(name);
+      saveCollapsed(mode, set);
+      toggle.setAttribute('aria-expanded', String(!nowCollapsed));
+      if (!nowCollapsed && !body.childElementCount) body.append(...items.map(entryTile));
+      body.hidden = nowCollapsed;
+    },
+  },
+  h('span', { class: 'grid-group-chevron', 'aria-hidden': 'true' }),
+  h('span', { class: 'grid-group-name' }, name),
+  mode === 'set' ? setCompletion(items) : null,
+  h('span', { class: 'muted grid-group-count' }, `${pluralize(total, 'card')} · ${items.length.toLocaleString()} unique`));
+  return [h('h2', { class: 'grid-group' }, toggle), body];
+}
+
+/** Collapse or expand every group of the current grouping. */
+function setAllCollapsed(collapse) {
+  const mode = els.group.value;
+  if (!mode) return;
+  const { of } = grouping(mode);
+  const set = collapsedGroups(mode);
+  for (const entry of entries) {
+    if (collapse) set.add(of(entry)); else set.delete(of(entry));
+  }
+  saveCollapsed(mode, set);
+  renderEntries();
+}
 
 /** "Where is it?" line, shown under each card on the Full collection page. */
 function locationLine(entry) {
@@ -139,7 +240,7 @@ function entryTile(entry) {
       h('div', { class: 'card-info' },
         h('h3', { class: 'card-name' }, entry.name),
         h('p', { class: 'card-meta' }, `${entry.setName} · #${entry.number}`),
-        h('p', { class: 'card-printing' }, entry.printing),
+        h('p', { class: 'card-printing' }, `${entry.printing} · ${entry.languageLabel}`),
         gradingLine(entry.grading),
         locationLine(entry),
         h('div', { class: 'qty-row' },
@@ -172,7 +273,7 @@ function entryTile(entry) {
     h('div', { class: 'card-info' },
       h('h3', { class: 'card-name' }, entry.name),
       h('p', { class: 'card-meta' }, `${entry.setName} · #${entry.number}`),
-      h('p', { class: 'card-printing' }, entry.printing),
+      h('p', { class: 'card-printing' }, `${entry.printing} · ${entry.languageLabel}`),
       locationLine(entry),
       h('div', { class: 'qty-row' },
         h('button', {
@@ -210,7 +311,7 @@ function renderEntries() {
 
   const term = els.filter.value.trim().toLowerCase();
   const visible = entries
-    .filter((e) => !term || [e.name, e.setName, e.number, e.printing, e.grading?.company, e.grading?.certNumber,
+    .filter((e) => !term || [e.name, e.localName, e.languageLabel, e.setName, e.number, e.printing, e.grading?.company, e.grading?.certNumber,
       isCollection ? e.storageName : '',
       e.grading ? 'graded' : ''].some((v) => String(v).toLowerCase().includes(term)))
     .sort(sorters[els.sort.value] ?? sorters.set);
@@ -219,15 +320,35 @@ function renderEntries() {
     els.entries.replaceChildren(h('p', { class: 'muted empty-inline' }, 'No cards match that filter.'));
     return;
   }
-  els.entries.replaceChildren(...visible.map(entryTile));
+  const mode = els.group.value;
+  els.collapseAll.hidden = !mode;
+  els.expandAll.hidden = !mode;
+  if (!mode) {
+    els.entries.replaceChildren(...visible.map(entryTile));
+    return;
+  }
+  if (mode === 'set') loadSetCounts(storage?.game ?? currentGame()?.id);
+  const { of, compare } = grouping(mode);
+  const groups = new Map();
+  for (const entry of visible) {
+    const name = of(entry);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(entry);
+  }
+  const collapsed = collapsedGroups(mode);
+  els.entries.replaceChildren(...[...groups.keys()].sort(compare)
+    .flatMap((name) => groupBlock(mode, name, groups.get(name), collapsed.has(name))));
 }
 
 async function load() {
   try {
-    const [s, e, list] = await Promise.all([
-      isCollection ? { storage: null } : api(`/storage/${storageId}`),
-      api(isCollection ? '/collection' : `/storage/${storageId}/cards`),
-      api('/storage'),
+    const s = isCollection ? { storage: null } : await api(`/storage/${storageId}`);
+    // Opening another game's storage area (e.g. from a link) switches the site to that game.
+    const game = s.storage?.game ?? currentGame()?.id;
+    await syncGame(game);
+    const [e, list] = await Promise.all([
+      api(isCollection ? `/collection?game=${encodeURIComponent(game)}` : `/storage/${storageId}/cards`),
+      api(`/storage?game=${encodeURIComponent(game)}`),
     ]);
     storage = s.storage;
     entries = e.entries;
@@ -246,6 +367,12 @@ async function load() {
 
 els.filter.addEventListener('input', renderEntries);
 els.sort.addEventListener('change', renderEntries);
+els.collapseAll.addEventListener('click', () => setAllCollapsed(true));
+els.expandAll.addEventListener('click', () => setAllCollapsed(false));
+els.group.addEventListener('change', () => {
+  localStorage.setItem(GROUP_KEY, els.group.value);
+  renderEntries();
+});
 
 document.getElementById('edit-btn').addEventListener('click', () => {
   editForm.name.value = storage.name;
@@ -323,6 +450,7 @@ function openCard(entry) {
 
   card.summary.replaceChildren(
     ...summaryRow('Printing', entry.printing),
+    ...summaryRow('Language', entry.localName ? `${entry.languageLabel} (${entry.localName})` : entry.languageLabel),
     ...(isCollection ? summaryRow('Storage area', h('a', { href: `/storage/${entry.storageId}` }, entry.storageName)) : []),
     ...summaryRow(isCollection ? 'Copies there' : 'In this storage area',
       entry.grading ? '1 graded slab' : pluralize(entry.quantity, 'copy', 'copies')),
@@ -385,6 +513,108 @@ card.form.addEventListener('submit', async (event) => {
     card.submit.disabled = false;
   }
 });
+
+// --- Import a list --------------------------------------------------------------
+
+const importDialog = wireDialog(document.getElementById('import-dialog'));
+const importForm = document.getElementById('import-form');
+const imp = {
+  help: document.getElementById('import-help'),
+  file: document.getElementById('import-file'),
+  text: document.getElementById('import-text'),
+  count: document.getElementById('import-count'),
+  replace: document.getElementById('import-replace'),
+  error: document.getElementById('import-error'),
+  problems: document.getElementById('import-problems'),
+  submit: document.getElementById('import-submit'),
+};
+let importInfo = null;
+
+function showImportProblems(problems) {
+  imp.problems.hidden = !problems?.length;
+  imp.problems.replaceChildren(...(problems ?? []).map((p) => h('li', {},
+    p.lineNo ? h('strong', {}, `Line ${p.lineNo}: `) : null,
+    p.text ? h('code', {}, p.text) : null,
+    p.text ? ' ' : null,
+    p.message)));
+}
+
+function updateImportCount() {
+  const n = imp.text.value.split(/\r?\n/).filter((l) => l.trim()).length;
+  imp.count.textContent = n ? `${pluralize(n, 'line')} to import.` : '';
+}
+
+async function openImport() {
+  showError(imp.error, null);
+  showImportProblems(null);
+  imp.replace.checked = false;
+  try {
+    importInfo ??= await api(`/storage/${storageId}/import`);
+  } catch (err) {
+    toast(err.message, 'error');
+    return;
+  }
+  imp.help.textContent = importInfo.supported ? importInfo.help : 'Importing lists is not supported for this game yet.';
+  imp.text.placeholder = importInfo.example;
+  imp.submit.disabled = !importInfo.supported;
+  updateImportCount();
+  importDialog.showModal();
+}
+
+imp.text.addEventListener('input', updateImportCount);
+
+imp.file.addEventListener('change', async () => {
+  const file = imp.file.files?.[0];
+  if (!file) return;
+  showError(imp.error, null);
+  if (file.size > 1024 * 1024) {
+    showError(imp.error, new Error('That file is too large (1 MB max).'));
+    imp.file.value = '';
+    return;
+  }
+  imp.text.value = await file.text();
+  updateImportCount();
+});
+
+importForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  showError(imp.error, null);
+  showImportProblems(null);
+  const text = imp.text.value;
+  if (!text.trim()) {
+    showError(imp.error, new Error('Choose a file or paste a list first.'));
+    return;
+  }
+  const replace = imp.replace.checked;
+  if (replace && entries.length) {
+    const total = entries.reduce((sum, e) => sum + e.quantity, 0);
+    const ok = await confirmDialog({
+      title: 'Replace the contents?',
+      message: `The ${pluralize(total, 'card')} now recorded in “${storage.name}” (graded slabs included) will be removed and replaced by the imported list.`,
+      confirmLabel: 'Replace',
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  imp.submit.disabled = true;
+  imp.submit.textContent = 'Importing… (large lists take a few seconds)';
+  try {
+    const result = await api(`/storage/${storageId}/import`, { method: 'POST', body: { text, replace } });
+    importDialog.close();
+    imp.text.value = '';
+    imp.file.value = '';
+    toast(`Imported ${pluralize(result.imported, 'card')} (${result.distinct.toLocaleString()} different).`, 'success');
+    await load();
+  } catch (err) {
+    showError(imp.error, err);
+    showImportProblems(err.problems);
+  } finally {
+    imp.submit.disabled = false;
+    imp.submit.textContent = 'Import';
+  }
+});
+
+document.getElementById('import-btn').addEventListener('click', openImport);
 
 await initPage('storage');
 await load();

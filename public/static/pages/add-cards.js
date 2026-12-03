@@ -1,4 +1,6 @@
-import { api, h, initPage, showError, toast, wireDialog } from '../common.js';
+import {
+  api, h, initPage, showError, toast, wireDialog, syncGame, gameById,
+} from '../common.js';
 
 // This page adds physical cards to a storage area (/storage/:id/add), or cards to a
 // deck list (/decks/:id/add). In deck mode there is no printing or grading to choose.
@@ -10,8 +12,6 @@ const els = {
   storageName: document.getElementById('storage-name'),
   form: document.getElementById('search-form'),
   q: document.getElementById('q'),
-  gameField: document.getElementById('game-field'),
-  game: document.getElementById('game-select'),
   set: document.getElementById('set-select'),
   status: document.getElementById('result-status'),
   error: document.getElementById('search-error'),
@@ -35,6 +35,10 @@ const add = {
   company: document.getElementById('add-company'),
   cert: document.getElementById('add-cert'),
   qtyField: document.getElementById('qty-field'),
+  sectionField: document.getElementById('section-field'),
+  languageField: document.getElementById('language-field'),
+  language: document.getElementById('add-language'),
+  section: document.getElementById('add-section'),
 };
 
 els.back.href = targetUrl;
@@ -45,7 +49,7 @@ if (isDeck) {
   add.submit.textContent = 'Add to deck list';
 }
 
-let search = { game: 'pokemon', q: '', set: '', page: 1 };
+let search = { game: '', q: '', set: '', page: 1 };
 let resultCount = 0;
 let currentCard = null;
 let owned = []; // entries already in this storage area, to show "you already have"
@@ -108,7 +112,6 @@ function syncUrl() {
   const params = new URLSearchParams();
   if (search.q) params.set('q', search.q);
   if (search.set) params.set('set', search.set);
-  if (search.game !== 'pokemon') params.set('game', search.game);
   history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}`);
 }
 
@@ -164,13 +167,6 @@ els.form.addEventListener('submit', (event) => {
 // Choosing a set browses it immediately.
 els.set.addEventListener('change', () => els.form.requestSubmit());
 
-els.game.addEventListener('change', async () => {
-  search = { game: els.game.value, q: els.q.value.trim(), set: '', page: 1 };
-  await loadSets(search.game);
-  syncUrl();
-  runSearch();
-});
-
 els.loadMore.addEventListener('click', () => {
   search.page += 1;
   runSearch({ append: true });
@@ -189,14 +185,33 @@ function updateHave() {
     return;
   }
   const printingId = selectedPrinting();
-  const same = owned.filter((e) => e.cardId === currentCard?.id && e.printingId === printingId);
+  const languageId = add.language.value;
+  const same = owned.filter((e) => e.cardId === currentCard?.id && e.printingId === printingId && e.language === languageId);
   const ungraded = same.find((e) => !e.grading);
   const graded = same.filter((e) => e.grading).length;
   const parts = [];
   if (ungraded) parts.push(`${ungraded.quantity} ungraded`);
   if (graded) parts.push(`${graded} graded`);
-  add.have.textContent = parts.length ? `Already in this storage area: ${parts.join(', ')} of this printing.` : '';
+  add.have.textContent = parts.length ? `Already in this storage area: ${parts.join(', ')} of this printing in this language.` : '';
 }
+
+const selectedLanguage = () => currentCard?.languages?.find((l) => l.id === add.language.value) ?? null;
+
+/** Show the chosen language's card image and the printings it exists in (they can differ by language). */
+function renderLanguage() {
+  const language = selectedLanguage();
+  const image = language?.imageLarge ?? language?.image ?? currentCard.imageLarge;
+  if (image) add.image.src = image;
+  const previous = selectedPrinting();
+  const printings = language?.printings ?? currentCard.printings;
+  const keep = printings.some((p) => p.id === previous) ? previous : printings[0]?.id;
+  add.printings.replaceChildren(...printings.map((p) => h('label', { class: 'choice' },
+    h('input', { type: 'radio', name: 'printing', value: p.id, checked: p.id === keep, onchange: updateHave }),
+    h('span', {}, p.label))));
+  updateHave();
+}
+
+add.language.addEventListener('change', renderLanguage);
 
 function syncGraded() {
   const graded = add.graded.checked;
@@ -231,11 +246,15 @@ async function openCard(summary) {
     currentCard = card;
     if (card.imageLarge) add.image.src = card.imageLarge;
     add.meta.textContent = [card.setName, `#${card.number}`, card.rarity].filter(Boolean).join(' · ');
-    add.printings.replaceChildren(...card.printings.map((p, i) => h('label', { class: 'choice' },
-      h('input', { type: 'radio', name: 'printing', value: p.id, checked: i === 0, onchange: updateHave }),
-      h('span', {}, p.label))));
+    // Languages the card was printed in, per the data provider; English first when it exists.
+    const languages = card.languages ?? [];
+    add.language.replaceChildren(...languages.map((l) => h('option', { value: l.id },
+      l.name && l.name !== card.name ? `${l.label} — ${l.name}` : l.label)));
+    add.language.value = card.defaultLanguage ?? languages[0]?.id ?? '';
+    add.languageField.hidden = isDeck || !languages.length;
+    add.printings.replaceChildren();
+    renderLanguage();
     add.submit.disabled = false;
-    updateHave();
   } catch (err) {
     add.printings.replaceChildren();
     showError(add.error, err);
@@ -259,7 +278,9 @@ addForm.addEventListener('submit', async (event) => {
     showError(add.error, new Error('Quantity must be at least 1.'));
     return;
   }
-  const body = { game: search.game, cardId: currentCard.id, printingId: selectedPrinting(), quantity };
+  const body = {
+    game: search.game, cardId: currentCard.id, printingId: selectedPrinting(), language: add.language.value || undefined, quantity,
+  };
   if (graded) {
     if (!add.company.value) {
       showError(add.error, new Error('Choose the grading company.'));
@@ -275,9 +296,11 @@ addForm.addEventListener('submit', async (event) => {
   add.submit.disabled = true;
   if (isDeck) {
     try {
-      const detail = await api(`/decks/${storageId}/cards`, { method: 'POST', body: { cardId: currentCard.id, quantity } });
+      const section = add.sectionField.hidden ? undefined : add.section.value;
+      const detail = await api(`/decks/${storageId}/cards`, { method: 'POST', body: { cardId: currentCard.id, quantity, section } });
       owned = detail.lines;
-      toast(`Added ${quantity} × ${currentCard.name} to the deck list (${detail.deck.totalCards} cards).`, 'success');
+      const where = section ? ` (${add.section.selectedOptions[0].textContent})` : '';
+      toast(`Added ${quantity} × ${currentCard.name} to the deck list${where} (${detail.deck.totalCards} cards).`, 'success');
       dialog.close();
       refreshOwnedBadge(currentCard.id);
     } catch (err) {
@@ -292,7 +315,7 @@ addForm.addEventListener('submit', async (event) => {
     owned = owned.filter((e) => e.id !== entry.id).concat(entry);
     toast(entry.grading
       ? `Added ${entry.name} (${entry.printing}), ${entry.grading.company} ${entry.grading.certNumber}.`
-      : `Added ${quantity} × ${entry.name} (${entry.printing}).`, 'success');
+      : `Added ${quantity} × ${entry.name} (${[entry.printing, entry.languageLabel].join(', ')}).`, 'success');
     dialog.close();
     refreshOwnedBadge(entry.cardId);
   } catch (err) {
@@ -323,21 +346,26 @@ search.set = params.get('set') ?? '';
 els.q.value = search.q;
 
 try {
-  let games;
+  // A storage area or deck belongs to one game, so only that game's cards are searchable.
   if (isDeck) {
-    const [detail, gameList] = await Promise.all([api(`/decks/${storageId}`), api('/games')]);
-    // A deck belongs to one game, so only that game is searchable.
-    games = gameList.games.filter((g) => g.id === detail.deck.game);
+    const detail = await api(`/decks/${storageId}`);
+    search.game = detail.deck.game;
     els.storageName.textContent = `${detail.deck.name} (deck list)`;
     document.title = `Add cards to ${detail.deck.name} · TCG Collection`;
     owned = detail.lines;
+    // Magic: choose main deck or sideboard. Pokémon: the section follows from the card.
+    if (detail.rules.sectionsFromList) {
+      add.section.replaceChildren(...detail.rules.sections.map((s) => h('option', { value: s.id }, s.label)));
+      add.section.value = detail.rules.sections.some((s) => s.id === 'main') ? 'main' : detail.rules.sections[0].id;
+      add.sectionField.hidden = false;
+    }
   } else {
-    const [{ storage }, { entries }, gameList, { companies }] = await Promise.all([
+    const [{ storage }, { entries }, { companies }] = await Promise.all([
       api(`/storage/${storageId}`),
       api(`/storage/${storageId}/cards`),
-      api('/games'),
       api('/grading-companies'),
     ]);
+    search.game = storage.game;
     add.company.replaceChildren(
       h('option', { value: '' }, companies.length ? 'Choose…' : 'No grading companies set up'),
       ...companies.map((c) => h('option', { value: c.id }, c.name)),
@@ -345,14 +373,10 @@ try {
     els.storageName.textContent = storage.name;
     document.title = `Add cards to ${storage.name} · TCG Collection`;
     owned = entries;
-    games = gameList.games;
   }
 
-  els.game.replaceChildren(...games.map((g) => h('option', { value: g.id }, g.name)));
-  search.game = games.some((g) => g.id === params.get('game')) ? params.get('game') : games[0].id;
-  els.game.value = search.game;
-  els.gameField.hidden = games.length < 2;
-
+  await syncGame(search.game);
+  els.q.placeholder = gameById(search.game)?.searchPlaceholder || els.q.placeholder;
   await loadSets(search.game);
   if (search.q || search.set) runSearch();
   else els.q.focus();

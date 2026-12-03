@@ -4,6 +4,7 @@ import { asyncHandler, HttpError } from '../errors.js';
 import { requireUser } from '../auth.js';
 import { getGame } from '../games/index.js';
 import { saveCard, moveCopies } from '../collection.js';
+import { requestedGame } from './storage.js';
 
 /**
  * Decks. A deck is a *list* of cards to build - not physical cards. Each deck owns a storage
@@ -54,6 +55,17 @@ function ownedDeck(userId, deckId) {
 
 const extras = (row) => { try { return JSON.parse(row.data_json || '{}'); } catch { return {}; } };
 
+/** The deck's format object, or null when none is chosen (or the game no longer has it). */
+const formatOf = (game, id) => (id ? game.deck.formats?.find((f) => f.id === id) ?? null : null);
+
+function validateFormat(game, value) {
+  if (value === undefined) return undefined;
+  const id = String(value ?? '').trim();
+  if (!id) return null;
+  if (!formatOf(game, id)) throw new HttpError(400, 'Unknown format for this game.');
+  return id;
+}
+
 // --- Reading a deck -----------------------------------------------------------
 
 function loadLines(deckId) {
@@ -95,7 +107,7 @@ function withDeckBoxCounts(game, deck, lines) {
   });
 }
 
-const lineView = (row) => {
+const lineView = (row, issues = [], canLead = false) => {
   const x = extras(row);
   return {
     id: row.id,
@@ -112,14 +124,22 @@ const lineView = (row) => {
     quantity: row.quantity,
     unlimited: row.limit_key === null,
     inDeckBox: row.in_deck_box ?? 0,
+    issues,
+    typeGroup: x.typeGroup ?? null,
+    canLead, // can be made the commander (the format needs one and none is set yet)
   };
 };
 
-function deckSummary(deck, lines) {
+function deckSummary(game, deck, lines, check) {
+  const format = formatOf(game, deck.format);
   return {
     id: deck.id,
     name: deck.name,
     game: deck.game,
+    format: format?.id ?? null,
+    formatLabel: format?.label ?? null,
+    // Problems that make the deck not legal in its format (null when no format is chosen).
+    problemCount: format && check ? check.problems.filter((pr) => pr.level === 'error').length : null,
     storageId: deck.storage_id,
     totalCards: lines.reduce((sum, l) => sum + l.quantity, 0),
     inDeckBox: lines.reduce((sum, l) => sum + (l.in_deck_box ?? 0), 0),
@@ -128,14 +148,170 @@ function deckSummary(deck, lines) {
   };
 }
 
-function deckDetail(deck) {
-  const game = deckGame(deck.game);
-  const lines = withDeckBoxCounts(game, deck, loadLines(deck.id));
+/** The game's deck rules (adjusted for the deck's format), as the deck page needs them. */
+function rulesView(game, format) {
+  const d = game.deck;
   return {
-    deck: deckSummary(deck, lines),
-    rules: { maxCopies: game.deck.maxCopies, deckSize: game.deck.deckSize ?? null, sections: game.deck.sections },
-    lines: lines.map(lineView),
+    formats: (d.formats ?? []).map((f) => ({ id: f.id, label: f.label })),
+    maxCopies: format?.maxCopies ?? d.maxCopies,
+    limitNote: d.limitNote ?? '',
+    deckSize: format ? format.deckSize ?? null : d.deckSize ?? null,
+    deckSizeRule: (format ? format.deckSizeRule : d.deckSizeRule) ?? 'exact', // 'exact' or 'min'
+    countedSections: d.countedSections ?? d.sections.map((s) => s.id),
+    sections: d.sections,
+    sectionsFromList: Boolean(d.sectionsFromList), // sections are chosen (Magic sideboard), not derived from the card
+    typeSections: d.typeSections ?? null, // show this section split by card type: { section, groups: [{ id, label }] }
+    commanderSection: d.commanderSection ?? null,
+    matchHelp: d.matchHelp ?? '',
+    pasteHelp: d.pasteHelp ?? '',
+    pasteExample: d.pasteExample ?? '',
   };
+}
+
+async function deckDetail(deck) {
+  const game = deckGame(deck.game);
+  const current = db.prepare('SELECT * FROM decks WHERE id = ?').get(deck.id) ?? deck; // e.g. a format just changed
+  deck = { ...deck, ...current };
+  const format = formatOf(game, deck.format);
+  if (format) await refreshFacts(game, loadLines(deck.id));
+  const lines = withDeckBoxCounts(game, deck, loadLines(deck.id));
+  const check = deckCheck(game, deck, lines);
+  // Lines that could become the commander, when the format needs one and the deck has none yet.
+  const facts = lines.map((l) => ({ id: l.id, name: l.name, section: l.section, quantity: l.quantity, facts: extras(l).deckFacts ?? null }));
+  const leaderIds = new Set(game.deck.needsCommander?.(format, facts)
+    ? facts.filter((l) => l.section !== game.deck.commanderSection && game.deck.canLead(format, l.facts)).map((l) => l.id)
+    : []);
+  return {
+    deck: deckSummary(game, deck, lines, check),
+    rules: rulesView(game, format),
+    check: { problems: check.problems },
+    lines: lines.map((l) => lineView(l, check.lineIssues.get(l.id) ?? [], leaderIds.has(l.id))),
+  };
+}
+
+// --- Format legality ----------------------------------------------------------------
+
+const FACTS_TTL_MS = 24 * 60 * 60 * 1000; // bans and rotations change, so legality is re-read daily
+
+/**
+ * Make sure every card in the deck has recent legality facts from the data provider (stored in the card's
+ * data_json as deckFacts). Batched by the provider; if it is unavailable, older facts are used.
+ */
+async function refreshFacts(game, rows) {
+  if (!game.deck.deckFacts) return;
+  const now = Date.now();
+  const stale = [...new Set(rows.filter((r) => {
+    const at = Date.parse(extras(r).deckFacts?.at ?? '');
+    return !(now - at < FACTS_TTL_MS);
+  }).map((r) => r.card_id))];
+  if (!stale.length) return;
+  try {
+    const facts = await game.deck.deckFacts(stale);
+    const at = new Date().toISOString();
+    const update = db.prepare(`UPDATE cards SET data_json = json_set(COALESCE(data_json, '{}'), '$.deckFacts', json(?))
+      WHERE game = ? AND card_id = ?`);
+    transaction(() => {
+      for (const [cardId, f] of facts) update.run(JSON.stringify({ ...f, at }), game.id, cardId);
+    });
+  } catch (err) {
+    console.warn(`Deck legality (${game.id}): ${err.message}`);
+  }
+}
+
+const names = (rows) => [...new Set(rows.map((l) => l.name))].join(', ');
+
+/**
+ * Check a deck against its format (or, without one, the game's basic deck size).
+ * Returns { problems: [{ level: 'error' | 'unknown' | 'info', message }], lineIssues: Map(lineId -> [text]) }.
+ */
+function deckCheck(game, deck, lines) {
+  const format = formatOf(game, deck.format);
+  const problems = [];
+  const lineIssues = new Map();
+  const flag = (id, text) => {
+    if (!lineIssues.has(id)) lineIssues.set(id, []);
+    if (!lineIssues.get(id).includes(text)) lineIssues.get(id).push(text);
+  };
+
+  // Deck size.
+  const sections = game.deck.sections.map((s) => s.id);
+  const counted = new Set(game.deck.countedSections ?? sections);
+  const size = format ? format.deckSize : game.deck.deckSize;
+  const rule = (format ? format.deckSizeRule : game.deck.deckSizeRule) ?? 'exact';
+  const total = lines.reduce((sum, l) => sum + l.quantity, 0);
+  const deckCards = lines.filter((l) => counted.has(l.section)).reduce((sum, l) => sum + l.quantity, 0);
+  if (size && total) {
+    const what = counted.size < sections.length ? 'main deck' : 'deck';
+    const needs = `${format ? format.label : 'a deck'} needs ${rule === 'min' ? 'at least ' : 'exactly '}${size}`;
+    const level = format ? 'error' : 'info';
+    if (deckCards < size || (rule === 'exact' && deckCards > size)) {
+      problems.push({ level, message: `The ${what} has ${deckCards} card${deckCards === 1 ? '' : 's'}; ${needs}.` });
+    }
+  }
+  if (!format) return { problems, lineIssues };
+
+  // Card legality.
+  const factsOf = (l) => extras(l).deckFacts ?? null;
+  const banned = [];
+  const notLegal = [];
+  const unknown = [];
+  for (const l of lines) {
+    const status = factsOf(l)?.legal?.[format.id];
+    if (status === 'banned') {
+      banned.push(l);
+      flag(l.id, `Banned in ${format.label}`);
+    } else if (status === 'not_legal') {
+      notLegal.push(l);
+      flag(l.id, `Not legal in ${format.label}`);
+    } else if (!status) {
+      unknown.push(l);
+      flag(l.id, 'Legality not known yet');
+    }
+  }
+  if (banned.length) problems.push({ level: 'error', message: `Banned in ${format.label}: ${names(banned)}.` });
+  if (notLegal.length) problems.push({ level: 'error', message: `Not legal in ${format.label}: ${names(notLegal)}.` });
+
+  // Copy limits: the format's limit (1 for singleton formats; 1 for restricted cards); cards with their own
+  // limit (basic lands, "any number", Seven Dwarves) keep it.
+  const limitFor = game.deck.limitFor ?? (() => game.deck.maxCopies);
+  const totals = new Map();
+  for (const l of lines) {
+    if (!l.limit_key) continue;
+    const t = totals.get(l.limit_key) ?? { name: l.name, count: 0, ids: [], restricted: false };
+    t.count += l.quantity;
+    t.ids.push(l.id);
+    t.restricted ||= factsOf(l)?.legal?.[format.id] === 'restricted';
+    totals.set(l.limit_key, t);
+  }
+  for (const [key, t] of totals) {
+    const own = limitFor(key);
+    let max = own === game.deck.maxCopies ? format.maxCopies ?? own : own;
+    if (t.restricted) max = Math.min(max, 1);
+    if (t.count > max) {
+      problems.push({
+        level: 'error',
+        message: `${t.name}: ${t.count} copies; ${format.label} allows ${max}${t.restricted ? ' (restricted)' : ''}.`,
+      });
+      for (const id of t.ids) flag(id, t.restricted ? 'Restricted: 1 copy allowed' : `Over the ${max}-copy limit`);
+    }
+  }
+
+  // Game-specific rules (commanders, colour identity, ACE SPEC, …).
+  const checks = game.deck.formatChecks?.(format, lines.map((l) => ({
+    id: l.id, name: l.name, section: l.section, quantity: l.quantity, rarity: extras(l).rarity ?? null, facts: factsOf(l),
+  }))) ?? [];
+  for (const c of checks) {
+    problems.push({ level: 'error', message: c.message });
+    for (const id of c.lineIds ?? []) flag(id, c.lineMessage ?? c.message);
+  }
+
+  if (unknown.length) {
+    problems.push({
+      level: 'unknown',
+      message: `Legality could not be checked yet for: ${names(unknown)}. The card database may be busy; reload the page later.`,
+    });
+  }
+  return { problems, lineIssues };
 }
 
 // --- Rules ----------------------------------------------------------------------
@@ -157,21 +333,25 @@ function limitProblems(game, lines) {
     t.count += l.quantity;
     totals.set(l.limitKey, t);
   }
-  const max = game.deck.maxCopies;
-  return [...totals.values()]
-    .filter((t) => t.count > max)
-    .map((t) => ({ message: `${t.name}: ${t.count} copies. A deck can only have ${max} cards with the same name (Basic Energy is unlimited).` }));
+  const limitFor = game.deck.limitFor ?? (() => game.deck.maxCopies);
+  const note = game.deck.limitNote ? ` ${game.deck.limitNote}` : '';
+  return [...totals]
+    .map(([key, t]) => ({ ...t, max: limitFor(key) }))
+    .filter((t) => t.count > t.max)
+    .map((t) => ({ message: `${t.name}: ${t.count} copies. A deck can only have ${t.max} cards with this name.${note}` }));
 }
 
-const currentForLimits = (rows) => rows.map((r) => ({ name: r.name, quantity: r.quantity, limitKey: r.limit_key, cardId: r.card_id }));
+const currentForLimits = (rows) => rows.map((r) => ({
+  id: r.id, name: r.name, quantity: r.quantity, limitKey: r.limit_key, cardId: r.card_id, section: r.section,
+}));
 
 function upsertLine(deck, card, rules, quantity, { add }) {
   const position = (db.prepare('SELECT MAX(position) AS p FROM deck_cards WHERE deck_id = ?').get(deck.id).p ?? 0) + 1;
   db.prepare(`INSERT INTO deck_cards (deck_id, game, card_id, quantity, section, set_code, match_key, limit_key, position)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (deck_id, game, card_id) DO UPDATE SET
+    ON CONFLICT (deck_id, game, card_id, section) DO UPDATE SET
       quantity = ${add ? 'deck_cards.quantity + excluded.quantity' : 'excluded.quantity'},
-      section = excluded.section, set_code = excluded.set_code, match_key = excluded.match_key,
+      set_code = excluded.set_code, match_key = excluded.match_key,
       limit_key = excluded.limit_key, updated_at = datetime('now')`)
     .run(deck.id, deck.game, card.id, quantity, rules.section, rules.setCode, rules.matchKey, rules.limitKey, position);
 }
@@ -195,40 +375,54 @@ async function mapLimit(items, limit, fn) {
 // --- Decks --------------------------------------------------------------------
 
 router.get('/', (req, res) => {
-  const decks = db.prepare('SELECT * FROM decks WHERE user_id = ? ORDER BY name COLLATE NOCASE').all(req.user.id);
+  const gameId = requestedGame(req);
+  const decks = db.prepare('SELECT * FROM decks WHERE user_id = ? AND game = ? ORDER BY name COLLATE NOCASE')
+    .all(req.user.id, gameId);
   res.json({
+    game: gameId,
     decks: decks.map((deck) => {
       const game = deckGame(deck.game);
-      return deckSummary(deck, withDeckBoxCounts(game, deck, loadLines(deck.id)));
+      const lines = withDeckBoxCounts(game, deck, loadLines(deck.id));
+      return deckSummary(game, deck, lines, deckCheck(game, deck, lines)); // stored legality; refreshed on opening
     }),
   });
 });
 
-router.post('/', (req, res) => {
+router.post('/', asyncHandler(async (req, res) => {
   const name = validateName(req.body?.name);
-  const game = deckGame(req.body?.game ?? 'pokemon');
+  const game = deckGame(requestedGame(req));
+  const format = validateFormat(game, req.body?.format) ?? null;
   const deckId = transaction(() => {
-    const storageId = db.prepare(`INSERT INTO storage_areas (user_id, name, kind, description) VALUES (?, ?, 'deck', '')`)
-      .run(req.user.id, name).lastInsertRowid;
-    return db.prepare('INSERT INTO decks (user_id, storage_id, game, name) VALUES (?, ?, ?, ?)')
-      .run(req.user.id, storageId, game.id, name).lastInsertRowid;
+    const storageId = db.prepare(`INSERT INTO storage_areas (user_id, game, name, kind, description) VALUES (?, ?, ?, 'deck', '')`)
+      .run(req.user.id, game.id, name).lastInsertRowid;
+    return db.prepare('INSERT INTO decks (user_id, storage_id, game, name, format) VALUES (?, ?, ?, ?, ?)')
+      .run(req.user.id, storageId, game.id, name, format).lastInsertRowid;
   });
-  res.status(201).json(deckDetail(ownedDeck(req.user.id, deckId)));
-});
+  res.status(201).json(await deckDetail(ownedDeck(req.user.id, deckId)));
+}));
 
-router.get('/:id', (req, res) => {
-  res.json(deckDetail(ownedDeck(req.user.id, req.params.id)));
-});
+router.get('/:id', asyncHandler(async (req, res) => {
+  res.json(await deckDetail(ownedDeck(req.user.id, req.params.id)));
+}));
 
-router.patch('/:id', (req, res) => {
+/** Rename (`name`) and/or change the format (`format`; empty for none). */
+router.patch('/:id', asyncHandler(async (req, res) => {
   const deck = ownedDeck(req.user.id, req.params.id);
-  const name = validateName(req.body?.name);
+  const game = deckGame(deck.game);
+  const name = req.body?.name === undefined ? undefined : validateName(req.body.name);
+  const format = validateFormat(game, req.body?.format);
+  if (name === undefined && format === undefined) throw new HttpError(400, 'Nothing to change.');
   transaction(() => {
-    db.prepare(`UPDATE decks SET name = ?, updated_at = datetime('now') WHERE id = ?`).run(name, deck.id);
-    db.prepare(`UPDATE storage_areas SET name = ?, updated_at = datetime('now') WHERE id = ?`).run(name, deck.storage_id);
+    if (name !== undefined) {
+      db.prepare(`UPDATE decks SET name = ?, updated_at = datetime('now') WHERE id = ?`).run(name, deck.id);
+      db.prepare(`UPDATE storage_areas SET name = ?, updated_at = datetime('now') WHERE id = ?`).run(name, deck.storage_id);
+    }
+    if (format !== undefined) {
+      db.prepare(`UPDATE decks SET format = ?, updated_at = datetime('now') WHERE id = ?`).run(format, deck.id);
+    }
   });
-  res.json(deckDetail(ownedDeck(req.user.id, deck.id)));
-});
+  res.json(await deckDetail(ownedDeck(req.user.id, deck.id)));
+}));
 
 router.delete('/:id', (req, res) => {
   const deck = ownedDeck(req.user.id, req.params.id);
@@ -253,12 +447,12 @@ router.post('/:id/cards', asyncHandler(async (req, res) => {
 
   const card = await game.getCard(cardId);
   if (!card) throw new HttpError(404, 'Card not found.');
-  const rules = game.deck.describeCard(card);
+  const rules = game.deck.describeCard(card, { section: req.body?.section });
 
   const proposed = currentForLimits(loadLines(deck.id));
-  const same = proposed.find((l) => l.cardId === card.id);
+  const same = proposed.find((l) => l.cardId === card.id && l.section === rules.section);
   if (same) same.quantity += quantity;
-  else proposed.push({ name: card.name, quantity, limitKey: rules.limitKey, cardId: card.id });
+  else proposed.push({ name: card.name, quantity, limitKey: rules.limitKey, cardId: card.id, section: rules.section });
   assertWithinLimits(game, proposed);
 
   transaction(() => {
@@ -266,7 +460,7 @@ router.post('/:id/cards', asyncHandler(async (req, res) => {
     upsertLine(deck, card, rules, quantity, { add: true });
     touch(deck.id);
   });
-  res.status(201).json(deckDetail(deck));
+  res.status(201).json(await deckDetail(deck));
 }));
 
 function ownedLine(deck, lineId) {
@@ -275,7 +469,7 @@ function ownedLine(deck, lineId) {
   return row;
 }
 
-router.patch('/:id/cards/:lineId', (req, res) => {
+router.patch('/:id/cards/:lineId', asyncHandler(async (req, res) => {
   const deck = ownedDeck(req.user.id, req.params.id);
   const game = deckGame(deck.game);
   const line = ownedLine(deck, req.params.lineId);
@@ -283,21 +477,47 @@ router.patch('/:id/cards/:lineId', (req, res) => {
   if (quantity === 0) {
     db.prepare('DELETE FROM deck_cards WHERE id = ?').run(line.id);
   } else {
-    const proposed = currentForLimits(loadLines(deck.id)).map((l) => (l.cardId === line.card_id ? { ...l, quantity } : l));
+    const proposed = currentForLimits(loadLines(deck.id)).map((l) => (l.id === line.id ? { ...l, quantity } : l));
     assertWithinLimits(game, proposed);
     db.prepare(`UPDATE deck_cards SET quantity = ?, updated_at = datetime('now') WHERE id = ?`).run(quantity, line.id);
   }
   touch(deck.id);
-  res.json(deckDetail(deck));
-});
+  res.json(await deckDetail(deck));
+}));
 
-router.delete('/:id/cards/:lineId', (req, res) => {
+/**
+ * Move copies of a line to another section (e.g. make a creature the commander): `section`, `quantity`
+ * (default: the whole line). Only for games where sections are chosen in the list (Magic).
+ */
+router.post('/:id/cards/:lineId/move', asyncHandler(async (req, res) => {
+  const deck = ownedDeck(req.user.id, req.params.id);
+  const game = deckGame(deck.game);
+  const line = ownedLine(deck, req.params.lineId);
+  const section = String(req.body?.section ?? '');
+  if (!game.deck.sectionsFromList || !game.deck.sections.some((s) => s.id === section)) {
+    throw new HttpError(400, 'Unknown section.');
+  }
+  if (section === line.section) throw new HttpError(400, 'The card is already in that section.');
+  const quantity = req.body?.quantity === undefined ? line.quantity : parseQuantity(req.body.quantity);
+  if (quantity > line.quantity) throw new HttpError(400, `The list only has ${line.quantity} of that card.`);
+  transaction(() => {
+    if (quantity === line.quantity) db.prepare('DELETE FROM deck_cards WHERE id = ?').run(line.id);
+    else db.prepare(`UPDATE deck_cards SET quantity = quantity - ?, updated_at = datetime('now') WHERE id = ?`).run(quantity, line.id);
+    upsertLine(deck, { id: line.card_id }, {
+      section, setCode: line.set_code, matchKey: line.match_key, limitKey: line.limit_key,
+    }, quantity, { add: true });
+    touch(deck.id);
+  });
+  res.json(await deckDetail(deck));
+}));
+
+router.delete('/:id/cards/:lineId', asyncHandler(async (req, res) => {
   const deck = ownedDeck(req.user.id, req.params.id);
   const line = ownedLine(deck, req.params.lineId);
   db.prepare('DELETE FROM deck_cards WHERE id = ?').run(line.id);
   touch(deck.id);
-  res.json(deckDetail(deck));
-});
+  res.json(await deckDetail(deck));
+}));
 
 /** Import a pasted deck list. All-or-nothing: if any line has a problem, nothing changes. */
 router.post('/:id/import', asyncHandler(async (req, res) => {
@@ -310,26 +530,42 @@ router.post('/:id/import', asyncHandler(async (req, res) => {
   const { lines, problems } = game.deck.parseList(text);
   if (!lines.length && !problems.length) throw new HttpError(400, 'Paste a deck list first.');
 
-  const resolved = await mapLimit(lines, 6, (line) => game.deck.resolveLine(line).catch(() => null));
-  const incoming = new Map(); // cardId -> { card, rules, quantity }
+  // A failed lookup means "no such card", except when the card database itself is refusing or
+  // unreachable (e.g. rate limited): then stop and say so instead of blaming every line.
+  const notFound = (err) => {
+    if (err?.status >= 500) throw err;
+    return null;
+  };
+  const resolved = game.deck.resolveLines
+    ? await game.deck.resolveLines(lines) // batched lookups, where the provider supports them
+    : await mapLimit(lines, 6, (line) => game.deck.resolveLine(line).catch(notFound));
+  const incoming = new Map(); // "cardId|section" -> { card, rules, quantity }
   lines.forEach((line, i) => {
     const card = resolved[i];
     if (!card) {
-      problems.push({ lineNo: line.lineNo, text: line.text, message: `No card found for set “${line.setCode}” number ${line.number}.` });
+      problems.push({
+        lineNo: line.lineNo,
+        text: line.text,
+        message: line.setCode && line.number
+          ? `No card found for set “${line.setCode}” number ${line.number}.`
+          : `No card named “${line.name}” found.`,
+      });
       return;
     }
-    const item = incoming.get(card.id) ?? { card, rules: game.deck.describeCard(card), quantity: 0 };
+    const rules = game.deck.describeCard(card, { section: line.section });
+    const key = `${card.id}|${rules.section}`;
+    const item = incoming.get(key) ?? { card, rules, quantity: 0 };
     item.quantity += line.count;
-    incoming.set(card.id, item);
+    incoming.set(key, item);
   });
   problems.sort((a, b) => (a.lineNo ?? 0) - (b.lineNo ?? 0));
 
   // Check the copy limit on everything that could be read, so all problems are reported at once.
   const proposed = replace ? [] : currentForLimits(loadLines(deck.id));
   for (const { card, rules, quantity } of incoming.values()) {
-    const same = proposed.find((l) => l.cardId === card.id);
+    const same = proposed.find((l) => l.cardId === card.id && l.section === rules.section);
     if (same) same.quantity += quantity;
-    else proposed.push({ name: card.name, quantity, limitKey: rules.limitKey, cardId: card.id });
+    else proposed.push({ name: card.name, quantity, limitKey: rules.limitKey, cardId: card.id, section: rules.section });
   }
   const overLimit = limitProblems(game, proposed);
   if (problems.length || overLimit.length) {
@@ -346,7 +582,7 @@ router.post('/:id/import', asyncHandler(async (req, res) => {
     }
     touch(deck.id);
   });
-  res.json({ ...deckDetail(deck), imported: [...incoming.values()].reduce((sum, i) => sum + i.quantity, 0) });
+  res.json({ ...(await deckDetail(deck)), imported: [...incoming.values()].reduce((sum, i) => sum + i.quantity, 0) });
 }));
 
 router.get('/:id/export', (req, res) => {
@@ -401,15 +637,17 @@ function planBuild(userId, game, deck) {
         setName: c.set_name,
         number: c.number,
         printing: c.printing_label,
+        language: game.languageLabel?.(c.language) ?? c.language,
         quantity: take,
       });
     }
     if (need > 0) {
       const first = group.lines[0];
+      const setSpecific = first.match_key.includes('|s:'); // e.g. a Pokémon must come from the same set
       missing.push({
         name: first.name,
-        setCode: first.section === 'pokemon' ? first.set_code : null,
-        setName: first.section === 'pokemon' ? first.set_name : null,
+        setCode: setSpecific ? first.set_code : null,
+        setName: setSpecific ? first.set_name : null,
         quantity: need,
       });
     }
@@ -417,7 +655,7 @@ function planBuild(userId, game, deck) {
   return { moves, missing };
 }
 
-router.post('/:id/build', (req, res) => {
+router.post('/:id/build', asyncHandler(async (req, res) => {
   const deck = ownedDeck(req.user.id, req.params.id);
   const game = deckGame(deck.game);
   const dryRun = req.body?.dryRun !== false;
@@ -438,8 +676,8 @@ router.post('/:id/build', (req, res) => {
     moves: result.moves,
     missing: result.missing,
     totalMoved: result.moves.reduce((sum, m) => sum + m.quantity, 0),
-    ...(dryRun ? {} : deckDetail(deck)),
+    ...(dryRun ? {} : await deckDetail(deck)),
   });
-});
+}));
 
 export default router;

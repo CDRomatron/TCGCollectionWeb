@@ -2,7 +2,7 @@ import { Router } from 'express';
 import db, { transaction } from '../db.js';
 import { asyncHandler, HttpError } from '../errors.js';
 import { requireUser } from '../auth.js';
-import { getGame } from '../games/index.js';
+import { getGame, isGameId } from '../games/index.js';
 import { buildCertUrl, getCompany, validateCertNumber } from '../grading.js';
 import { MAX_QUANTITY, saveCard, moveCopies } from '../collection.js';
 
@@ -16,6 +16,14 @@ router.use(requireUser);
 // "deck" storage areas exist, but are only created alongside a deck (see routes/decks.js).
 export const STORAGE_KINDS = ['bulk', 'binder', 'deck', 'other'];
 export const SELECTABLE_KINDS = ['bulk', 'binder', 'other'];
+
+/** The game a list is for: ?game=..., else the game the user is currently looking at. */
+export function requestedGame(req) {
+  const game = req.query?.game ?? req.body?.game;
+  if (game === undefined || game === null || game === '') return req.user.game;
+  if (!isGameId(game)) throw new HttpError(400, 'Unknown game.');
+  return String(game);
+}
 
 function parseId(value) {
   const id = Number(value);
@@ -74,6 +82,7 @@ const storageView = (row) => ({
   id: row.id,
   name: row.name,
   kind: row.kind,
+  game: row.game,
   description: row.description,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -94,15 +103,17 @@ const STORAGE_WITH_COUNTS = `
 // --- Storage areas ----------------------------------------------------------
 
 router.get('/', (req, res) => {
-  const rows = db.prepare(`${STORAGE_WITH_COUNTS} WHERE s.user_id = ? GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
-    .all(req.user.id);
-  res.json({ kinds: SELECTABLE_KINDS, storage: rows.map(storageView) });
+  const game = requestedGame(req);
+  const rows = db.prepare(`${STORAGE_WITH_COUNTS} WHERE s.user_id = ? AND s.game = ? GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
+    .all(req.user.id, game);
+  res.json({ game, kinds: SELECTABLE_KINDS, storage: rows.map(storageView) });
 });
 
 router.post('/', (req, res) => {
   const input = validateStorageInput(req.body);
-  const info = db.prepare('INSERT INTO storage_areas (user_id, name, kind, description) VALUES (?, ?, ?, ?)')
-    .run(req.user.id, input.name, input.kind, input.description);
+  const game = requestedGame(req);
+  const info = db.prepare('INSERT INTO storage_areas (user_id, game, name, kind, description) VALUES (?, ?, ?, ?, ?)')
+    .run(req.user.id, game, input.name, input.kind, input.description);
   const row = db.prepare(`${STORAGE_WITH_COUNTS} WHERE s.id = ? GROUP BY s.id`).get(info.lastInsertRowid);
   res.status(201).json({ storage: storageView(row) });
 });
@@ -145,19 +156,32 @@ function cardExtras(row) {
   try { return JSON.parse(row.data_json || '{}'); } catch { return {}; }
 }
 
-const entryView = (row) => ({
+function languageLabel(gameId, code) {
+  try { return getGame(gameId).languageLabel?.(code) ?? code; } catch { return code; }
+}
+
+const entryView = (row) => {
+  const extras = cardExtras(row);
+  // Show the copy as printed: the local image and name for its language, when the provider has them.
+  const local = extras.languages?.[row.language] ?? {};
+  return {
   id: row.id,
   game: row.game,
   cardId: row.card_id,
   name: row.name,
+  localName: local.name && local.name !== row.name ? local.name : null,
   setId: row.set_id,
   setName: row.set_name,
   number: row.number,
-  image: row.image,
-  imageLarge: cardExtras(row).imageLarge ?? row.image,
-  rarity: cardExtras(row).rarity ?? null,
+  image: local.image ?? row.image,
+  imageLarge: local.imageLarge ?? local.image ?? extras.imageLarge ?? row.image,
+  rarity: extras.rarity ?? null,
+  typeGroup: extras.typeGroup ?? null,
+  colourGroup: extras.colourGroup ?? null,
   printingId: row.printing_id,
   printing: row.printing_label,
+  language: row.language,
+  languageLabel: languageLabel(row.game, row.language),
   quantity: row.quantity,
   storageId: row.storage_id,
   storageName: row.storage_name,
@@ -169,7 +193,8 @@ const entryView = (row) => ({
     certUrl: buildCertUrl(row.grading_cert_url_template, row.cert_number),
   } : null,
   updatedAt: row.updated_at,
-});
+  };
+};
 
 const ENTRY_SELECT = `
   SELECT e.*, c.name, c.set_id, c.set_name, c.number, c.image, c.data_json,
@@ -182,14 +207,15 @@ const ENTRY_SELECT = `
 `;
 
 const ENTRY_ORDER = `
-  ORDER BY c.set_name COLLATE NOCASE, CAST(c.number AS INTEGER), c.number, c.name, e.printing_label,
+  ORDER BY c.set_name COLLATE NOCASE, CAST(c.number AS INTEGER), c.number, c.name, e.printing_label, e.language,
            e.grading_company_id IS NOT NULL, g.name, e.cert_number`;
 
-/** Every card in all of the signed-in user's storage areas ("Full collection"). */
+/** Every card in all of the signed-in user's storage areas for one game ("Full collection"). */
 export function listCollection(req, res) {
-  const rows = db.prepare(`${ENTRY_SELECT} WHERE s.user_id = ? ${ENTRY_ORDER}, s.name COLLATE NOCASE`)
-    .all(req.user.id);
-  res.json({ entries: rows.map(entryView) });
+  const game = requestedGame(req);
+  const rows = db.prepare(`${ENTRY_SELECT} WHERE s.user_id = ? AND s.game = ? ${ENTRY_ORDER}, s.name COLLATE NOCASE`)
+    .all(req.user.id, game);
+  res.json({ game, entries: rows.map(entryView) });
 }
 
 router.get('/:id/cards', (req, res) => {
@@ -200,7 +226,11 @@ router.get('/:id/cards', (req, res) => {
 
 router.post('/:id/cards', asyncHandler(async (req, res) => {
   const storage = ownedStorage(req.user.id, req.params.id);
-  const game = getGame(req.body?.game ?? 'pokemon');
+  // A storage area holds cards of its own game only.
+  const game = getGame(storage.game);
+  if (req.body?.game && req.body.game !== storage.game) {
+    throw new HttpError(400, `“${storage.name}” is a ${game.name} storage area.`);
+  }
   const cardId = String(req.body?.cardId ?? '').trim();
   const printingId = String(req.body?.printingId ?? '').trim();
   const graded = req.body?.graded === true;
@@ -225,23 +255,27 @@ router.post('/:id/cards', asyncHandler(async (req, res) => {
   // Always confirm the card and printing against the provider rather than trusting the client.
   const card = await game.getCard(cardId);
   if (!card) throw new HttpError(404, 'Card not found.');
-  const printing = card.printings.find((p) => p.id === printingId);
-  if (!printing) throw new HttpError(400, 'That printing does not exist for this card.');
+  // Language: one the provider says this card was printed in. English is the default when it exists.
+  const languageId = String(req.body?.language ?? '').trim() || card.defaultLanguage;
+  const language = (card.languages ?? []).find((l) => l.id === languageId);
+  if (!language) throw new HttpError(400, 'This card was not printed in that language.');
+  const printing = (language.printings ?? card.printings).find((p) => p.id === printingId);
+  if (!printing) throw new HttpError(400, `That printing does not exist for this card in ${language.label}.`);
 
   const entryId = transaction(() => {
     saveCard(game.id, card);
 
     if (graded) {
       const info = db.prepare(`INSERT INTO collection_entries
-        (storage_id, game, card_id, printing_id, printing_label, quantity, grading_company_id, cert_number)
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?)`)
-        .run(storage.id, game.id, card.id, printing.id, printing.label, company.id, certNumber);
+        (storage_id, game, card_id, printing_id, printing_label, language, quantity, grading_company_id, cert_number)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`)
+        .run(storage.id, game.id, card.id, printing.id, printing.label, language.id, company.id, certNumber);
       return info.lastInsertRowid;
     }
 
     const existing = db.prepare(`SELECT id, quantity FROM collection_entries
-      WHERE storage_id = ? AND game = ? AND card_id = ? AND printing_id = ? AND grading_company_id IS NULL`)
-      .get(storage.id, game.id, card.id, printing.id);
+      WHERE storage_id = ? AND game = ? AND card_id = ? AND printing_id = ? AND language = ? AND grading_company_id IS NULL`)
+      .get(storage.id, game.id, card.id, printing.id, language.id);
     if (existing) {
       const total = existing.quantity + quantity;
       if (total > MAX_QUANTITY) throw new HttpError(400, `Quantity cannot exceed ${MAX_QUANTITY}.`);
@@ -250,13 +284,113 @@ router.post('/:id/cards', asyncHandler(async (req, res) => {
       return existing.id;
     }
     const info = db.prepare(`INSERT INTO collection_entries
-      (storage_id, game, card_id, printing_id, printing_label, quantity) VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(storage.id, game.id, card.id, printing.id, printing.label, quantity);
+      (storage_id, game, card_id, printing_id, printing_label, language, quantity) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(storage.id, game.id, card.id, printing.id, printing.label, language.id, quantity);
     return info.lastInsertRowid;
   });
 
   const row = db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).get(entryId);
   res.status(201).json({ entry: entryView(row) });
+}));
+
+// --- Import a list ---------------------------------------------------------------
+
+const MAX_IMPORT_LINES = 5000;
+export const MAX_IMPORT_BYTES = 1024 * 1024;
+
+/** Import help for a storage area's game (shown in the import dialog). */
+router.get('/:id/import', (req, res) => {
+  const storage = ownedStorage(req.user.id, req.params.id);
+  const game = getGame(storage.game);
+  res.json({
+    supported: Boolean(game.collection),
+    help: game.collection?.help ?? '',
+    example: game.collection?.example ?? '',
+  });
+});
+
+/**
+ * Import a text list of cards (e.g. exported from another collection app) into a storage area.
+ * All-or-nothing: if any line cannot be read or matched to a card, nothing is added and every
+ * problem is reported. With `replace`, the storage area's current contents are removed first.
+ */
+router.post('/:id/import', asyncHandler(async (req, res) => {
+  const storage = ownedStorage(req.user.id, req.params.id);
+  const game = getGame(storage.game);
+  if (!game.collection) throw new HttpError(400, `Importing lists is not supported for ${game.name} yet.`);
+  const text = String(req.body?.text ?? '');
+  const replace = req.body?.replace === true;
+  if (text.length > MAX_IMPORT_BYTES) throw new HttpError(400, 'That file is too large (1 MB max).');
+
+  const { lines, problems } = game.collection.parseList(text);
+  if (!lines.length && !problems.length) throw new HttpError(400, 'The list is empty.');
+  if (lines.length > MAX_IMPORT_LINES) {
+    throw new HttpError(400, `That list has ${lines.length.toLocaleString()} lines; import at most ${MAX_IMPORT_LINES.toLocaleString()} at a time.`);
+  }
+
+  const resolved = await game.collection.resolveLines(lines);
+  const cards = new Map(); // cardId -> CardDetail
+  const rows = new Map(); // "cardId|printingId|language" -> { card, printing, language, quantity }
+  lines.forEach((line, i) => {
+    const r = resolved[i];
+    if (!r || r.error) {
+      problems.push({ lineNo: line.lineNo, text: line.text, message: r?.error ?? 'No matching card found.' });
+      return;
+    }
+    const { card } = r;
+    const languageId = r.language ?? card.defaultLanguage ?? 'en';
+    const language = (card.languages ?? []).find((l) => l.id === languageId)
+      ?? { id: languageId, printings: card.printings };
+    const printing = (language.printings ?? card.printings).find((p) => p.id === r.printingId);
+    if (!printing) {
+      problems.push({ lineNo: line.lineNo, text: line.text, message: 'That printing does not exist for this card.' });
+      return;
+    }
+    cards.set(card.id, card);
+    const key = `${card.id}|${printing.id}|${language.id}`;
+    const row = rows.get(key) ?? { card, printing, language: language.id, quantity: 0 };
+    row.quantity += line.count;
+    rows.set(key, row);
+  });
+  problems.sort((a, b) => (a.lineNo ?? 0) - (b.lineNo ?? 0));
+  if (problems.length) {
+    throw new HttpError(400, `${problems.length === 1 ? 'One line has a problem' : `${problems.length} lines have problems`}. Nothing was imported; fix ${problems.length === 1 ? 'it' : 'them'} and try again.`, problems);
+  }
+
+  const removed = transaction(() => {
+    let removedCount = 0;
+    if (replace) {
+      removedCount = db.prepare('SELECT COALESCE(SUM(quantity), 0) AS n FROM collection_entries WHERE storage_id = ?')
+        .get(storage.id).n;
+      db.prepare('DELETE FROM collection_entries WHERE storage_id = ?').run(storage.id);
+    }
+    for (const card of cards.values()) saveCard(game.id, card);
+    for (const row of rows.values()) {
+      const existing = db.prepare(`SELECT id, quantity FROM collection_entries
+        WHERE storage_id = ? AND game = ? AND card_id = ? AND printing_id = ? AND language = ? AND grading_company_id IS NULL`)
+        .get(storage.id, game.id, row.card.id, row.printing.id, row.language);
+      if (existing) {
+        if (existing.quantity + row.quantity > MAX_QUANTITY) {
+          throw new HttpError(400, `${row.card.name} would go over ${MAX_QUANTITY} copies. Nothing was imported.`);
+        }
+        db.prepare(`UPDATE collection_entries SET quantity = quantity + ?, updated_at = datetime('now') WHERE id = ?`)
+          .run(row.quantity, existing.id);
+      } else {
+        if (row.quantity > MAX_QUANTITY) throw new HttpError(400, `${row.card.name}: at most ${MAX_QUANTITY} copies. Nothing was imported.`);
+        db.prepare(`INSERT INTO collection_entries
+          (storage_id, game, card_id, printing_id, printing_label, language, quantity) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+          .run(storage.id, game.id, row.card.id, row.printing.id, row.printing.label, row.language, row.quantity);
+      }
+    }
+    db.prepare(`UPDATE storage_areas SET updated_at = datetime('now') WHERE id = ?`).run(storage.id);
+    return removedCount;
+  });
+
+  res.json({
+    imported: [...rows.values()].reduce((sum, r) => sum + r.quantity, 0),
+    distinct: rows.size,
+    removed,
+  });
 }));
 
 function ownedEntry(storageId, entryId) {
@@ -292,6 +426,7 @@ router.post('/:id/cards/:entryId/move', (req, res) => {
   if (!req.body?.toStorageId) throw new HttpError(400, 'Choose a storage area to move to.');
   const target = ownedStorage(req.user.id, req.body.toStorageId);
   if (target.id === storage.id) throw new HttpError(400, 'Choose a different storage area to move to.');
+  if (target.game !== storage.game) throw new HttpError(400, 'Cards can only move between storage areas of the same game.');
 
   const quantity = entry.grading_company_id ? 1 : parseQuantity(req.body?.quantity ?? entry.quantity);
   if (quantity > entry.quantity) {

@@ -1,5 +1,5 @@
 import {
-  api, h, initPage, showError, toast, wireDialog, confirmDialog, pluralize,
+  api, h, initPage, showError, toast, wireDialog, confirmDialog, pluralize, syncGame,
 } from '../common.js';
 
 const deckId = location.pathname.split('/')[2];
@@ -11,12 +11,15 @@ const els = {
   box: document.getElementById('deck-box'),
   sections: document.getElementById('sections'),
   error: document.getElementById('page-error'),
-  sizeNote: document.getElementById('size-note'),
+  legality: document.getElementById('legality'),
+  format: document.getElementById('format'),
+  formatField: document.getElementById('format-field'),
 };
 
 let deck = null;
 let rules = { maxCopies: 4, deckSize: null, sections: [] };
 let lines = [];
+let check = { problems: [] };
 
 document.getElementById('add-link').href = `/decks/${deckId}/add`;
 
@@ -25,7 +28,11 @@ document.getElementById('add-link').href = `/decks/${deckId}/add`;
 function applyDetail(detail) {
   deck = detail.deck;
   rules = detail.rules;
+  if (rules.pasteHelp) document.getElementById('paste-help').textContent = rules.pasteHelp;
+  if (rules.pasteExample) document.getElementById('paste-text').placeholder = rules.pasteExample;
+  if (rules.matchHelp) document.getElementById('match-help').textContent = rules.matchHelp;
   lines = detail.lines;
+  check = detail.check ?? { problems: [] };
   render();
 }
 
@@ -42,13 +49,8 @@ function render() {
   els.box.replaceChildren('Physical cards live in the storage area ',
     h('a', { href: `/storage/${deck.storageId}` }, deck.name), '.');
 
-  const size = rules.deckSize;
-  els.sizeNote.hidden = !size || !deck.totalCards || deck.totalCards === size;
-  if (size) {
-    els.sizeNote.textContent = deck.totalCards > size
-      ? `This list has ${deck.totalCards - size} more than the ${size} cards a deck needs.`
-      : `This list has ${size - deck.totalCards} fewer than the ${size} cards a deck needs.`;
-  }
+  renderFormat();
+  renderLegality();
 
   els.sections.removeAttribute('aria-busy');
   if (!lines.length) {
@@ -64,23 +66,100 @@ function render() {
   }
 
   const known = new Set(rules.sections.map((s) => s.id));
-  const sections = [...rules.sections];
-  if (lines.some((l) => !known.has(l.section))) sections.push({ id: '__other', label: 'Other' });
+  // One block per section; a section the game shows by card type (Magic's main deck) becomes one block per type.
+  const blocks = [];
+  for (const section of rules.sections) {
+    const rows = lines.filter((l) => l.section === section.id);
+    const byType = rules.typeSections?.section === section.id ? rules.typeSections.groups : null;
+    if (!byType) {
+      blocks.push({ label: section.label, rows });
+      continue;
+    }
+    const ids = new Set(byType.map((g) => g.id));
+    const fallback = byType[byType.length - 1].id; // e.g. "Other", also for cards whose type is not known yet
+    for (const group of byType) {
+      blocks.push({
+        label: group.label,
+        rows: rows.filter((l) => (ids.has(l.typeGroup) ? l.typeGroup : fallback) === group.id),
+      });
+    }
+  }
+  const unknown = lines.filter((l) => !known.has(l.section));
+  if (unknown.length) blocks.push({ label: 'Other', rows: unknown });
 
-  els.sections.replaceChildren(...sections.map((section) => {
-    const rows = lines.filter((l) => (section.id === '__other' ? !known.has(l.section) : l.section === section.id));
+  els.sections.replaceChildren(...blocks.map(({ label, rows }) => {
     if (!rows.length) return null;
     const total = rows.reduce((sum, l) => sum + l.quantity, 0);
     const have = rows.reduce((sum, l) => sum + l.inDeckBox, 0);
     return h('section', { class: 'deck-section' },
       h('div', { class: 'deck-section-head' },
-        h('h2', {}, `${section.label} `, h('span', { class: 'muted' }, `(${total})`)),
+        h('h2', {}, `${label} `, h('span', { class: 'muted' }, `(${total})`)),
         h('span', { class: 'muted small' }, `${have}/${total} in deck box`),
       ),
       h('ul', { class: 'deck-lines' }, rows.map(lineRow)),
     );
   }).filter(Boolean));
 }
+
+// --- Format & legality ------------------------------------------------------------
+
+function renderFormat() {
+  const formats = rules.formats ?? [];
+  els.formatField.hidden = !formats.length;
+  if (!formats.length) return;
+  if (els.format.options.length !== formats.length + 1) {
+    els.format.replaceChildren(h('option', { value: '' }, 'No format'),
+      ...formats.map((f) => h('option', { value: f.id }, f.label)));
+  }
+  els.format.value = deck.format ?? '';
+}
+
+/** The banner above the list: what makes the deck not legal in its format (or, without one, its size). */
+function renderLegality() {
+  const problems = check.problems ?? [];
+  const errors = problems.filter((p) => p.level === 'error');
+  const others = problems.filter((p) => p.level !== 'error');
+  const box = els.legality;
+  box.className = 'legality';
+  box.setAttribute('role', 'status');
+  if (!deck.format) {
+    box.hidden = !problems.length;
+    box.classList.add('legality-info');
+    box.replaceChildren(...problems.map((p) => h('p', {}, p.message)));
+    return;
+  }
+  box.hidden = !deck.totalCards;
+  if (!errors.length) {
+    box.classList.add(others.length ? 'legality-info' : 'legality-ok');
+    box.replaceChildren(
+      h('p', { class: 'legality-title' }, others.length
+        ? `No problems found for ${deck.formatLabel} so far`
+        : `Legal in ${deck.formatLabel}`),
+      ...others.map((p) => h('p', { class: 'small' }, p.message)),
+    );
+    return;
+  }
+  box.classList.add('legality-bad');
+  box.setAttribute('role', 'alert');
+  box.replaceChildren(
+    h('p', { class: 'legality-title' }, `Not legal in ${deck.formatLabel}`),
+    h('ul', {}, errors.map((p) => h('li', {}, p.message))),
+    ...others.map((p) => h('p', { class: 'small' }, p.message)),
+  );
+}
+
+els.format.addEventListener('change', async () => {
+  els.format.disabled = true;
+  try {
+    applyDetail(await api(`/decks/${deckId}`, { method: 'PATCH', body: { format: els.format.value } }));
+    toast(deck.format ? `Checking the deck against ${deck.formatLabel}.` : 'Format cleared.', 'success');
+  } catch (err) {
+    toast(err.message, 'error');
+    els.format.value = deck.format ?? '';
+  } finally {
+    els.format.disabled = false;
+  }
+});
 
 // "057" -> "57", as written in deck lists; letter-prefixed numbers (e.g. "TG05") stay as they are.
 const displayNumber = (n) => (/^\d+$/.test(String(n ?? '')) ? String(Number(n)) : n);
@@ -96,7 +175,9 @@ function lineRow(line) {
       else e.target.value = line.quantity;
     },
   });
-  return h('li', { class: 'deck-line' },
+  const issues = line.issues ?? [];
+  const unknownOnly = issues.length && issues.every((i) => i === 'Legality not known yet');
+  return h('li', { class: `deck-line${issues.length && !unknownOnly ? ' deck-line-flagged' : ''}` },
     h('button', { type: 'button', class: 'deck-thumb', onclick: () => preview(line), 'aria-label': `Preview ${line.name}` },
       line.image ? h('img', { src: line.image, alt: '', loading: 'lazy' }) : h('span', { class: 'deck-thumb-missing' })),
     h('div', { class: 'deck-line-info' },
@@ -104,6 +185,13 @@ function lineRow(line) {
       h('span', { class: 'muted small' },
         [line.setCode || line.setName, displayNumber(line.number)].filter(Boolean).join(' '),
         line.unlimited ? ' · no copy limit' : ''),
+      issues.length ? h('span', { class: `deck-line-issue${unknownOnly ? ' muted' : ''}` },
+        unknownOnly ? '' : h('span', { class: 'issue-icon', 'aria-hidden': 'true' }, '!'),
+        issues.join(' · ')) : null,
+      line.canLead ? h('button', {
+        type: 'button', class: 'btn btn-ghost btn-sm make-commander',
+        onclick: () => makeCommander(line),
+      }, `Make commander`) : null,
     ),
     h('span', { class: `status-pill status-${status}`, title: 'Copies physically in the deck box' },
       `${line.inDeckBox}/${line.quantity} in box`),
@@ -119,6 +207,18 @@ function lineRow(line) {
       }, '+'),
     ),
   );
+}
+
+/** Move one copy of a creature / planeswalker into the Commander section. */
+async function makeCommander(line) {
+  try {
+    applyDetail(await api(`/decks/${deckId}/cards/${line.id}/move`, {
+      method: 'POST', body: { section: rules.commanderSection, quantity: 1 },
+    }));
+    toast(`${line.name} is now the commander.`, 'success');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
 }
 
 async function setQuantity(line, quantity) {
@@ -228,7 +328,7 @@ function renderPlan(plan) {
     parts.push(h('h3', { class: 'plan-title' }, `Move ${pluralize(plan.totalMoved, 'card')} into “${deck.name}”`));
     parts.push(h('ul', { class: 'plan-list' }, plan.moves.map((m) => h('li', {},
       h('strong', {}, `${m.quantity} × ${m.name}`),
-      h('span', { class: 'muted' }, ` ${m.setName} #${m.number} · ${m.printing}`),
+      h('span', { class: 'muted' }, ` ${m.setName} #${m.number} · ${m.printing}${m.language ? ` · ${m.language}` : ''}`),
       h('span', { class: 'plan-from' }, `from ${m.fromStorage}`)))));
   } else {
     parts.push(h('p', { class: 'notice' }, lines.length && deck.inDeckBox >= deck.totalCards
@@ -350,7 +450,9 @@ document.getElementById('delete-btn').addEventListener('click', async () => {
 
 await initPage('storage');
 try {
-  applyDetail(await api(`/decks/${deckId}`));
+  const detail = await api(`/decks/${deckId}`);
+  await syncGame(detail.deck.game); // opening another game's deck switches the site to that game
+  applyDetail(detail);
 } catch (err) {
   els.name.textContent = 'Deck not found';
   document.getElementById('deck-actions').hidden = true;

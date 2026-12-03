@@ -6,10 +6,12 @@ import { HttpError } from './errors.js';
 import { loadUser, ensureAdmin, purgeExpiredSessions, requireUser } from './auth.js';
 import authRoutes from './routes/auth.js';
 import adminRoutes from './routes/admin.js';
-import storageRoutes, { listCollection } from './routes/storage.js';
+import storageRoutes, { listCollection, MAX_IMPORT_BYTES } from './routes/storage.js';
 import catalogRoutes from './routes/catalog.js';
 import deckRoutes from './routes/decks.js';
 import { listCompanies } from './grading.js';
+import { imageHosts } from './games/index.js';
+import { backfillGroups } from './collection.js';
 
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -29,7 +31,7 @@ app.use((_req, res, next) => {
   res.set({
     'Content-Security-Policy': [
       "default-src 'self'",
-      "img-src 'self' data: https://assets.tcgdex.net",
+      `img-src 'self' data: ${imageHosts().join(' ')}`,
       "style-src 'self'",
       "script-src 'self'",
       "object-src 'none'",
@@ -44,6 +46,8 @@ app.use((_req, res, next) => {
   next();
 });
 
+// Imported collection lists can be large; everything else stays small.
+app.use('/api/storage/:id/import', express.json({ limit: MAX_IMPORT_BYTES + 64 * 1024 }));
 app.use(express.json({ limit: '50kb' }));
 app.use(loadUser);
 
@@ -104,7 +108,7 @@ app.use((_req, res) => res.status(404).type('text').send('Not found'));
 app.use((err, req, res, _next) => {
   let status = err.status || err.statusCode || 500;
   if (err.type === 'entity.parse.failed') status = 400;
-  const message = status >= 500 && !(err instanceof HttpError)
+  const message = status >= 500 && !(err instanceof HttpError) && !err.expose
     ? (status === 502 ? 'The card database is unavailable right now. Please try again shortly.' : 'Something went wrong.')
     : err.message;
   if (status >= 500) console.error(`[error] ${req.method} ${req.originalUrl}`, err);
@@ -113,4 +117,5 @@ app.use((err, req, res, _next) => {
 
 app.listen(config.port, () => {
   console.log(`TCG Collection listening on http://localhost:${config.port}`);
+  backfillGroups().catch((err) => console.warn(`Card groups: ${err.message}`));
 });

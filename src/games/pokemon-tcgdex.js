@@ -8,6 +8,8 @@ import { normalizeName } from './names.js';
  */
 
 const HOUR = 3600_000;
+// Both providers ask clients to cache what they download; Scryfall asks for at least 24 hours.
+const DAY = 24 * HOUR;
 const cache = new TtlCache();
 const base = () => `${config.tcgdexBaseUrl}/${encodeURIComponent(config.tcgdexLanguage)}`;
 
@@ -56,20 +58,20 @@ async function loadSets() {
 }
 
 function listSets() {
-  return cache.get('sets', 12 * HOUR, loadSets);
+  return cache.get('sets', DAY, loadSets);
 }
 
 /** Full set record (includes the official abbreviation such as "SCR", and the card list). */
-function getSetDetail(setId) {
-  const url = `${base()}/sets/${encodeURIComponent(setId)}`;
-  return cache.get(`set:${url}`, 12 * HOUR, () => fetchJson(url));
+function getSetDetail(setId, language = config.tcgdexLanguage) {
+  const url = `${config.tcgdexBaseUrl}/${encodeURIComponent(language)}/sets/${encodeURIComponent(setId)}`;
+  return cache.get(`set:${url}`, DAY, () => fetchJson(url));
 }
 
 /** Look a set up by its official abbreviation, as used in deck lists ("SCR", "MEG", ...). */
 async function findSetByCode(code) {
   const params = new URLSearchParams({ 'abbreviation.official': `eq:${code}` });
   const url = `${base()}/sets?${params}`;
-  const sets = await cache.get(`setcode:${url}`, 12 * HOUR, () => fetchJson(url)) ?? [];
+  const sets = await cache.get(`setcode:${url}`, DAY, () => fetchJson(url)) ?? [];
   return sets[0] ?? null;
 }
 
@@ -94,7 +96,7 @@ async function searchCards({ query = '', setId = '', page = 1, pageSize = 40 }) 
   if (!setId) params.set('sort:field', 'name');
 
   const url = `${base()}/cards?${params}`;
-  const rows = await cache.get(`search:${url}`, HOUR, () => fetchJson(url)) ?? [];
+  const rows = await cache.get(`search:${url}`, DAY, () => fetchJson(url)) ?? [];
 
   const sets = await listSets().catch(() => []);
   const setById = new Map(sets.map((s) => [s.id, s]));
@@ -168,15 +170,57 @@ function printingsFor(card) {
   return printings;
 }
 
+// --- Languages -----------------------------------------------------------------
+
+// Every language TCGdex has data for, in the order they are offered.
+const LANGUAGES = [
+  ['en', 'English'], ['fr', 'French'], ['de', 'German'], ['it', 'Italian'], ['es', 'Spanish'],
+  ['es-mx', 'Spanish (Latin America)'], ['pt', 'Portuguese'], ['pt-br', 'Portuguese (Brazil)'], ['nl', 'Dutch'],
+  ['pl', 'Polish'], ['ru', 'Russian'], ['ja', 'Japanese'], ['ko', 'Korean'], ['zh-tw', 'Chinese (Traditional)'],
+  ['zh-cn', 'Chinese (Simplified)'], ['id', 'Indonesian'], ['th', 'Thai'],
+];
+const LANGUAGE_LABELS = new Map(LANGUAGES);
+
+function languageLabel(code) {
+  return LANGUAGE_LABELS.get(code) ?? String(code ?? '').toUpperCase();
+}
+
+/**
+ * The languages a card was printed in, according to TCGdex: a language counts when that
+ * language's copy of the set lists the card. Each comes with its local name and image.
+ */
+async function languagesFor(setId, cardId) {
+  const found = await Promise.all(LANGUAGES.map(async ([code, label]) => {
+    const set = await getSetDetail(setId, code).catch(() => null);
+    const local = set?.cards?.find((c) => c.id === cardId);
+    if (!local) return null;
+    return {
+      id: code,
+      label,
+      name: local.name ?? null,
+      image: imageUrl(local.image, 'low'),
+      imageLarge: imageUrl(local.image, 'high'),
+    };
+  }));
+  return found.filter(Boolean);
+}
+
 async function getCard(cardId) {
   const url = `${base()}/cards/${encodeURIComponent(cardId)}`;
-  const card = await cache.get(`card:${url}`, 6 * HOUR, () => fetchJson(url));
+  const card = await cache.get(`card:${url}`, DAY, () => fetchJson(url));
   if (!card) return null;
 
   const set = card.set
     ? mapSet(card.set)
     : findSetForCardId(await listSets().catch(() => []), card.id);
   const setDetail = set?.id ? await getSetDetail(set.id).catch(() => null) : null;
+  let languages = set?.id ? await languagesFor(set.id, card.id) : [];
+  // If TCGdex's set lists could not be read, at least offer the language the card was loaded in.
+  if (!languages.some((l) => l.id === config.tcgdexLanguage)) {
+    languages = [{ id: config.tcgdexLanguage, label: languageLabel(config.tcgdexLanguage), name: card.name,
+      image: imageUrl(card.image, 'low'), imageLarge: imageUrl(card.image, 'high') }, ...languages];
+    languages.sort((a, b) => LANGUAGES.findIndex(([c]) => c === a.id) - LANGUAGES.findIndex(([c]) => c === b.id));
+  }
   return {
     id: card.id,
     name: card.name,
@@ -191,6 +235,9 @@ async function getCard(cardId) {
     hasEffect: Boolean(card.effect),
     setCode: setDetail?.abbreviation?.official ?? '',
     printings: printingsFor(card),
+    ...groupsFor(card),
+    languages,
+    defaultLanguage: languages.some((l) => l.id === 'en') ? 'en' : languages[0]?.id ?? config.tcgdexLanguage,
   };
 }
 
@@ -246,6 +293,96 @@ function describeDeckCard(card) {
 function physicalKeys(card) {
   const name = deckName(card.name);
   return [`n:${name}|s:${card.setId}`, `n:${name}`];
+}
+
+// Groups offered on the storage page.
+const TYPE_GROUPS = ['Pokémon', 'Supporter', 'Item', 'Pokémon Tool', 'Stadium', 'Trainer', 'Energy'];
+const COLOUR_GROUPS = ['Grass', 'Fire', 'Water', 'Lightning', 'Psychic', 'Fighting', 'Darkness', 'Metal', 'Fairy',
+  'Dragon', 'Colourless', 'Multi-Type', 'Not typed'];
+const TRAINER_TYPES = { supporter: 'Supporter', item: 'Item', tool: 'Pokémon Tool', 'pokémon tool': 'Pokémon Tool',
+  stadium: 'Stadium' };
+const TYPE_NAME = (type) => {
+  const name = String(type).toLowerCase() === 'colorless' ? 'Colourless' : String(type);
+  return COLOUR_GROUPS.find((g) => g.toLowerCase() === name.toLowerCase()) ?? 'Not typed';
+};
+
+/** Card type and colour (energy type) group of a raw TCGdex card. Trainers and special energy are "Not typed". */
+function groupsFor(card) {
+  const section = sectionFor(card);
+  let typeGroup = 'Pokémon';
+  let colourGroup = 'Not typed';
+  if (section === 'trainer') {
+    typeGroup = TRAINER_TYPES[String(card.trainerType ?? '').toLowerCase()] ?? 'Trainer';
+  } else if (section === 'energy') {
+    typeGroup = 'Energy';
+    const basic = normalizeName(card.name).match(BASIC_ENERGY_NAME);
+    if (basic) colourGroup = TYPE_NAME(basic[2]);
+  } else {
+    const types = card.types ?? [];
+    colourGroup = types.length > 1 ? 'Multi-Type' : types.length ? TYPE_NAME(types[0]) : 'Not typed';
+  }
+  return { typeGroup, colourGroup };
+}
+
+/** Groups of several stored cards (for cards saved before groups existed). Returns Map(cardId -> groups). */
+async function describeGroups(cardIds) {
+  const found = new Map();
+  await Promise.all(cardIds.map(async (id) => {
+    const url = `${base()}/cards/${encodeURIComponent(id)}`;
+    const card = await cache.get(`card:${url}`, DAY, () => fetchJson(url)).catch(() => null);
+    if (card) found.set(id, groupsFor(card));
+  }));
+  return found;
+}
+
+// --- Formats ----------------------------------------------------------------------
+
+const FORMATS = [
+  { id: 'standard', label: 'Standard', deckSize: 60, deckSizeRule: 'exact', maxCopies: 4 },
+  { id: 'expanded', label: 'Expanded', deckSize: 60, deckSizeRule: 'exact', maxCopies: 4 },
+];
+
+/** Is there a printing named exactly `name` that TCGdex marks legal in `format`? (For older Trainer/Energy prints.) */
+async function hasLegalReprint(name, format) {
+  const url = `${base()}/cards?name=${encodeURIComponent(`eq:${name}`)}&legal.${format}=true`;
+  const list = await cache.get(`legal:${url}`, DAY, () => fetchJson(url));
+  return Array.isArray(list) && list.length > 0;
+}
+
+/**
+ * Legality of several cards (Map(cardId -> { legal: { standard, expanded } })), using TCGdex's per-printing
+ * flags. Basic Energy is always legal. An older Trainer or Energy print counts as legal when a print with the
+ * same name is (reprints with the same name and text may be played). Pokémon use their own printing's flags.
+ */
+async function deckFacts(cardIds) {
+  const found = new Map();
+  await Promise.all(cardIds.map(async (id) => {
+    const url = `${base()}/cards/${encodeURIComponent(id)}`;
+    const card = await cache.get(`card:${url}`, DAY, () => fetchJson(url));
+    if (!card) return;
+    const legal = {};
+    for (const { id: format } of FORMATS) {
+      const flag = card.legal?.[format];
+      if (flag === true || isBasicEnergy({ ...card, hasEffect: Boolean(card.effect) })) legal[format] = 'legal';
+      else if (flag === false && sectionFor(card) !== 'pokemon') {
+        legal[format] = await hasLegalReprint(card.name, format) ? 'legal' : 'not_legal';
+      } else if (flag === false) legal[format] = 'not_legal';
+    }
+    found.set(id, { legal });
+  }));
+  return found;
+}
+
+/** Pokémon-only checks: at most one ACE SPEC card and one Radiant Pokémon in a deck. */
+function formatChecks(_format, lines) {
+  const problems = [];
+  const limitOne = (rows, what) => {
+    const n = rows.reduce((sum, l) => sum + l.quantity, 0);
+    if (n > 1) problems.push({ message: `A deck can have only 1 ${what}; this one has ${n}.`, lineIds: rows.map((l) => l.id), lineMessage: `Only 1 ${what} allowed` });
+  };
+  limitOne(lines.filter((l) => /ace spec/i.test(l.rarity ?? '')), 'ACE SPEC card');
+  limitOne(lines.filter((l) => /^radiant /i.test(l.name)), 'Radiant Pokémon');
+  return problems;
 }
 
 const SECTION_HEADINGS = {
@@ -307,7 +444,7 @@ async function resolveDeckLine(line) {
   if (line.section === 'trainer' || line.section === 'energy') {
     const params = new URLSearchParams({ name: `eq:${line.name}`, 'pagination:itemsPerPage': '1' });
     const url = `${base()}/cards?${params}`;
-    const rows = await cache.get(`search:${url}`, HOUR, () => fetchJson(url)) ?? [];
+    const rows = await cache.get(`search:${url}`, DAY, () => fetchJson(url)) ?? [];
     if (rows[0]) return getCard(rows[0].id);
   }
   return null;
@@ -330,21 +467,79 @@ function formatDeckList(cards) {
   return out.join('\n');
 }
 
+// --- Collection lists (importing a storage area) --------------------------------
+
+/**
+ * Collection lists use the deck-list line format ("4 Slowpoke SCR 57"); headings are ignored.
+ * Each line must name an exact card by set code and number. The first printing (usually Normal)
+ * is used, as the format has no way to say which variant a copy is.
+ */
+function parseCollectionList(text) {
+  const { lines, problems } = parseDeckList(text);
+  for (const p of problems) {
+    if (p.message.startsWith('Not recognised')) p.message = 'Not recognised. Expected "<count> <name> <set code> <number>".';
+  }
+  return { lines, problems };
+}
+
+async function resolveCollectionLines(lines) {
+  const byKey = new Map();
+  const resolveOne = async (line) => {
+    const set = await findSetByCode(line.setCode);
+    if (!set) return { error: `No set with the code “${line.setCode}”.` };
+    const setDetail = await getSetDetail(set.id);
+    const brief = (setDetail?.cards ?? []).find((c) => sameNumber(c.localId, line.number));
+    if (!brief) return { error: `No card number ${line.number} in ${set.name} (${line.setCode}).` };
+    const card = await getCard(brief.id);
+    if (!card) return { error: `No card found for set “${line.setCode}” number ${line.number}.` };
+    if (normalizeName(card.name) !== normalizeName(line.name)) {
+      return { error: `${line.setCode} ${line.number} is “${card.name}”, not “${line.name}”.` };
+    }
+    return { card, printingId: card.printings[0].id };
+  };
+  const results = [];
+  for (const line of lines) {
+    const key = `${line.setCode}|${String(line.number).toLowerCase()}|${normalizeName(line.name)}`;
+    if (!byKey.has(key)) byKey.set(key, resolveOne(line).catch(() => ({ error: 'Could not look this card up. Try again shortly.' })));
+    results.push(byKey.get(key));
+  }
+  return Promise.all(results);
+}
+
 export default {
   id: 'pokemon',
   name: 'Pokémon TCG',
   source: { name: 'TCGdex', url: 'https://tcgdex.dev' },
+  imageHosts: ['https://assets.tcgdex.net'],
+  searchPlaceholder: 'e.g. Pikachu',
   listSets,
   searchCards,
   getCard,
+  languageLabel,
+  groupings: { type: TYPE_GROUPS, colour: COLOUR_GROUPS },
+  describeGroups,
+  collection: {
+    help: 'One card per line: <count> <name> <set code> <number>, e.g. 4 Slowpoke SCR 57. Cards are added as their first printing (usually Normal).',
+    example: '4 Slowpoke SCR 57\n2 Ultra Ball MEG 131',
+    parseList: parseCollectionList,
+    resolveLines: resolveCollectionLines,
+  },
   deck: {
     maxCopies: 4,
+    limitNote: 'Basic Energy is unlimited.',
     deckSize: 60,
+    deckSizeRule: 'exact',
     sections: SECTIONS,
+    matchHelp: 'Pokémon must be the same card from the same set; Trainers and Energy only need the same name.',
+    pasteHelp: 'Standard export format: section headings such as Pokémon: 20, then one card per line, e.g. 4 Slowpoke SCR 57.',
+    pasteExample: 'Pokémon: 4\n4 Slowpoke SCR 57\n\nTrainer: 4\n4 Ultra Ball MEG 131',
     describeCard: describeDeckCard,
     physicalKeys,
     parseList: parseDeckList,
     resolveLine: resolveDeckLine,
     formatList: formatDeckList,
+    formats: FORMATS,
+    deckFacts,
+    formatChecks,
   },
 };

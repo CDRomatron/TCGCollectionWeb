@@ -1,5 +1,5 @@
 import {
-  api, h, initPage, showError, wireDialog, fillKindSelect, pluralize, STORAGE_KIND_LABELS,
+  api, h, initPage, showError, wireDialog, fillKindSelect, pluralize, STORAGE_KIND_LABELS, currentGame,
 } from '../common.js';
 
 const list = document.getElementById('storage-list');
@@ -28,9 +28,10 @@ function storageTile(s) {
 function render(storage) {
   list.removeAttribute('aria-busy');
   const total = storage.reduce((sum, s) => sum + s.totalCards, 0);
+  const gameName = currentGame()?.name ?? '';
   summary.textContent = storage.length
-    ? `${pluralize(storage.length, 'storage area')} holding ${pluralize(total, 'card')}.`
-    : 'Where your cards physically live.';
+    ? `${gameName}: ${pluralize(storage.length, 'storage area')} holding ${pluralize(total, 'card')}.`
+    : `Where your ${gameName} cards physically live.`;
 
   if (!storage.length) {
     list.replaceChildren(h('div', { class: 'empty' },
@@ -100,6 +101,10 @@ const deckError = document.getElementById('deck-error');
 
 function openDeckDialog() {
   deckForm.reset();
+  const formats = currentGame()?.deckFormats ?? [];
+  document.getElementById('deck-format-field').hidden = !formats.length;
+  deckForm.format.replaceChildren(h('option', { value: '' }, 'No format (no legality checks)'),
+    ...formats.map((f) => h('option', { value: f.id }, f.label)));
   showError(deckError, null);
   deckDialog.showModal();
   deckForm.name.focus();
@@ -112,7 +117,8 @@ function deckTile(d) {
   bar.style.width = `${pct}%`; // set via the DOM; inline style attributes are blocked by the CSP
   return h('a', { href: `/decks/${d.id}`, class: 'storage-tile deck-tile' },
     h('div', { class: 'storage-tile-top' },
-      h('span', { class: 'badge' }, 'Deck list'),
+      h('span', { class: 'badge' }, d.formatLabel ?? 'Deck list'),
+      d.problemCount ? h('span', { class: 'status-pill status-bad', title: `Not legal in ${d.formatLabel}` }, 'Not legal') : null,
       complete ? h('span', { class: 'status-pill status-ok' }, 'Built') : null,
     ),
     h('h2', { class: 'storage-tile-name' }, d.name),
@@ -154,7 +160,7 @@ deckForm.addEventListener('submit', async (event) => {
     return;
   }
   try {
-    const { deck } = await api('/decks', { method: 'POST', body: { name } });
+    const { deck } = await api('/decks', { method: 'POST', body: { name, format: deckForm.format.value } });
     location.href = `/decks/${deck.id}`;
   } catch (err) {
     showError(deckError, err);
@@ -162,4 +168,12 @@ deckForm.addEventListener('submit', async (event) => {
 });
 
 await initPage('storage');
-await Promise.all([load(), loadDecks()]);
+document.title = `Storage · ${currentGame()?.name ?? ''} · TCG Collection`;
+if (currentGame()?.decks) {
+  await Promise.all([load(), loadDecks()]);
+} else {
+  // This game has no deck rules yet.
+  document.getElementById('deck-heading').hidden = true;
+  deckList.hidden = true;
+  await load();
+}

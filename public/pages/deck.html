@@ -30,13 +30,17 @@
     </div>
 
     <div class="toolbar toolbar-end" id="deck-tools">
+      <label class="format-field" id="format-field" hidden>
+        <span>Format</span>
+        <select id="format" class="input input-auto"></select>
+      </label>
       <button class="btn btn-ghost btn-sm" id="export-btn" type="button">Copy list</button>
       <button class="btn btn-ghost btn-sm" id="rename-btn" type="button">Rename</button>
       <button class="btn btn-ghost btn-sm btn-danger-text" id="delete-btn" type="button">Delete deck</button>
     </div>
 
     <p class="form-error" id="page-error" role="alert" hidden></p>
-    <p class="notice" id="size-note" hidden></p>
+    <section class="legality" id="legality" role="status" hidden></section>
     <div id="sections" aria-busy="true"></div>
   </main>
 
@@ -44,7 +48,7 @@
   <dialog class="dialog dialog-wide" id="paste-dialog">
     <form id="paste-form" class="dialog-body form" novalidate>
       <h2 class="dialog-title">Paste deck list</h2>
-      <p class="muted small">Use the standard export format: section headings such as <code>Pokémon: 20</code>, then one card per line, e.g. <code>4 Slowpoke SCR 57</code>.</p>
+      <p class="muted small" id="paste-help">Use the standard export format: section headings such as <code>Pokémon: 20</code>, then one card per line, e.g. <code>4 Slowpoke SCR 57</code>.</p>
       <label class="field">
         <span class="field-label">Deck list</span>
         <textarea name="text" id="paste-text" rows="14" spellcheck="false" class="mono"></textarea>
@@ -66,7 +70,7 @@
   <dialog class="dialog dialog-wide" id="build-dialog">
     <form id="build-form" class="dialog-body form" novalidate>
       <h2 class="dialog-title">Build deck from collection</h2>
-      <p class="muted small">Moves matching cards from your other storage areas (not other decks, and not graded slabs) into this deck's storage area. Pokémon must be the same card from the same set; Trainers and Energy only need the same name.</p>
+      <p class="muted small">Moves matching cards from your other storage areas (not other decks, and not graded slabs) into this deck's storage area. <span id="match-help">Pokémon must be the same card from the same set; Trainers and Energy only need the same name.</span></p>
       <div id="build-body"><p class="muted">Checking your collection…</p></div>
       <p class="form-error" id="build-error" role="alert" hidden></p>
       <div class="dialog-actions">

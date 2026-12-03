@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import db from '../db.js';
 import { HttpError } from '../errors.js';
+import { getGame } from '../games/index.js';
 import {
   authenticate, createSession, destroySession, destroyUserSessions, setSessionCookie,
   clearSessionCookie, requireUser, hashPassword, verifyPassword, validatePassword,
@@ -32,6 +33,13 @@ router.post('/logout', (req, res) => {
 
 router.get('/me', requireUser, (req, res) => {
   res.json({ user: req.user });
+});
+
+/** Switch the game the site shows (remembered per user, so it follows you between devices). */
+router.post('/game', requireUser, (req, res) => {
+  const game = getGame(req.body?.game);
+  db.prepare('UPDATE users SET current_game = ? WHERE id = ?').run(game.id, req.user.id);
+  res.json({ user: { ...req.user, game: game.id } });
 });
 
 router.post('/password', requireUser, (req, res) => {

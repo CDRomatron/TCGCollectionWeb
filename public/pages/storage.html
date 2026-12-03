@@ -23,6 +23,7 @@
       <div class="head-actions">
         <button class="btn btn-ghost" id="edit-btn" type="button">Edit</button>
         <button class="btn btn-ghost btn-danger-text" id="delete-btn" type="button">Delete</button>
+        <button class="btn btn-ghost" id="import-btn" type="button">Import list</button>
         <a class="btn btn-primary" id="add-link" href="#">Add cards</a>
       </div>
     </div>
@@ -35,6 +36,14 @@
         <option value="qty">Sort: Quantity</option>
         <option value="recent">Sort: Recently changed</option>
       </select>
+      <select id="group" class="input input-auto" aria-label="Group cards">
+        <option value="">Group: None</option>
+        <option value="set">Group: Set</option>
+        <option value="type">Group: Card type</option>
+        <option value="colour">Group: Colour</option>
+      </select>
+      <button type="button" class="btn btn-ghost" id="collapse-all" hidden>Collapse all</button>
+      <button type="button" class="btn btn-ghost" id="expand-all" hidden>Expand all</button>
     </div>
 
     <p class="form-error" id="page-error" role="alert" hidden></p>
@@ -101,6 +110,32 @@
         </form>
       </div>
     </div>
+  </dialog>
+  <!-- Import a card list (e.g. a .txt export from another collection app) -->
+  <dialog class="dialog dialog-wide" id="import-dialog">
+    <form id="import-form" class="dialog-body form" novalidate>
+      <h2 class="dialog-title">Import card list</h2>
+      <p class="muted small" id="import-help"></p>
+      <label class="field">
+        <span class="field-label">File (.txt list or .csv export)</span>
+        <input type="file" id="import-file" accept=".txt,.csv,text/plain,text/csv">
+      </label>
+      <label class="field">
+        <span class="field-label">Card list <span class="muted">(loaded from the file, or paste it here)</span></span>
+        <textarea name="text" id="import-text" rows="12" spellcheck="false" class="mono"></textarea>
+      </label>
+      <p class="muted small" id="import-count"></p>
+      <label class="check">
+        <input type="checkbox" id="import-replace">
+        <span>Replace what is in this storage area now (otherwise the cards are added to it)</span>
+      </label>
+      <p class="form-error" id="import-error" role="alert" hidden></p>
+      <ul class="problem-list" id="import-problems" hidden></ul>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" type="button" data-close>Cancel</button>
+        <button class="btn btn-primary" type="submit" id="import-submit">Import</button>
+      </div>
+    </form>
   </dialog>
   <script type="module" src="/static/pages/storage.js"></script>
 </body>

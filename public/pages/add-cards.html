@@ -18,10 +18,6 @@
     </div>
 
     <form id="search-form" class="search-bar" role="search">
-      <label class="field field-game" id="game-field" hidden>
-        <span class="field-label">Game</span>
-        <select name="game" id="game-select"></select>
-      </label>
       <label class="field field-grow">
         <span class="field-label">Card name</span>
         <input type="search" name="q" id="q" placeholder="e.g. Pikachu" autocomplete="off">
@@ -53,6 +49,10 @@
           <h2 class="dialog-title" id="add-title">Card</h2>
           <p class="muted" id="add-meta"></p>
         </div>
+        <label class="field" id="language-field" hidden>
+          <span class="field-label">Language</span>
+          <select name="language" id="add-language"></select>
+        </label>
         <fieldset class="field">
           <legend class="field-label">Printing</legend>
           <div id="printing-options" class="choice-list"></div>
@@ -73,6 +73,10 @@
             </label>
           </div>
         </div>
+        <label class="field" id="section-field" hidden>
+          <span class="field-label">Add to</span>
+          <select name="section" id="add-section"></select>
+        </label>
         <div class="field" id="qty-field">
           <label class="field-label" for="add-qty">Quantity</label>
           <div class="stepper">

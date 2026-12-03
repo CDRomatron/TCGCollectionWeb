@@ -69,17 +69,65 @@ export function showError(target, err) {
   target.hidden = !err;
 }
 
+// The signed-in user and the supported games, filled in by initPage().
+let currentUser = null;
+let gameList = [];
+
+/** The game the site is showing: { id, name, source, searchPlaceholder, decks }. */
+export function currentGame() {
+  return gameList.find((g) => g.id === currentUser?.game) ?? gameList[0] ?? null;
+}
+
+export function gameById(id) {
+  return gameList.find((g) => g.id === id) ?? null;
+}
+
+/**
+ * Make `gameId` the selected game without reloading, e.g. when opening a storage area or deck
+ * of another game from a link. Storage areas, decks and the full collection are per game.
+ */
+export async function syncGame(gameId) {
+  if (!gameId || !currentUser || currentUser.game === gameId) return;
+  const { user } = await api('/auth/game', { method: 'POST', body: { game: gameId } });
+  currentUser.game = user.game;
+  const select = document.getElementById('game-switch');
+  if (select) select.value = user.game;
+}
+
+/** Switch game from the header. Pages about one storage area or deck go back to the home page. */
+async function switchGame(gameId) {
+  try {
+    await api('/auth/game', { method: 'POST', body: { game: gameId } });
+  } catch (err) {
+    toast(err.message, 'error');
+    return;
+  }
+  const path = location.pathname;
+  if (/^\/(storage|decks)\//.test(path)) location.href = '/';
+  else location.reload();
+}
+
 /** Fetch the current user and render the site header. Returns the user. */
 export async function initPage(active) {
-  const { user } = await api('/auth/me');
+  const [{ user }, { games }] = await Promise.all([api('/auth/me'), api('/games')]);
+  currentUser = user;
+  gameList = games;
   const header = document.getElementById('site-header');
   const link = (href, label, key) => h('a', {
     href, class: 'nav-link', 'aria-current': active === key ? 'page' : null,
   }, label);
 
+  const gameSelect = h('select', {
+    id: 'game-switch', class: 'game-switch', 'aria-label': 'Card game',
+    onchange: (e) => switchGame(e.target.value),
+  }, games.map((g) => h('option', { value: g.id, selected: g.id === user.game }, g.name)));
+
   header.replaceChildren(
     h('div', { class: 'header-inner' },
-      h('a', { href: '/', class: 'brand' }, h('span', { class: 'brand-mark', 'aria-hidden': 'true' }), 'TCG Collection'),
+      h('div', { class: 'header-start' },
+        h('a', { href: '/', class: 'brand' }, h('span', { class: 'brand-mark', 'aria-hidden': 'true' }), 'TCG Collection'),
+        gameSelect,
+      ),
       h('nav', { class: 'nav', 'aria-label': 'Main' },
         link('/', 'Storage', 'storage'),
         user.isAdmin ? link('/admin', 'Admin', 'admin') : null,

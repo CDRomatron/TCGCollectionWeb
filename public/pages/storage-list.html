@@ -19,7 +19,7 @@
     <p class="form-error" id="page-error" role="alert" hidden></p>
     <div id="storage-list" class="storage-grid" aria-busy="true"></div>
 
-    <div class="page-head page-head-section">
+    <div class="page-head page-head-section" id="deck-heading">
       <div>
         <h2 class="section-heading">Decks</h2>
         <p class="muted">Deck lists to build. Each deck also gets a Deck storage area for the cards physically in it.</p>
@@ -34,7 +34,11 @@
       <h2 class="dialog-title">New deck</h2>
       <label class="field">
         <span class="field-label">Deck name</span>
-        <input name="name" maxlength="80" required placeholder="e.g. Psychic Kangaskhan">
+        <input name="name" maxlength="80" required placeholder="e.g. Psychic Kangaskhan, Mono-Red Aggro">
+      </label>
+      <label class="field" id="deck-format-field">
+        <span class="field-label">Format</span>
+        <select name="format" class="input"></select>
       </label>
       <p class="muted small">A Deck storage area with the same name is created alongside it, for the physical cards in this deck.</p>
       <p class="form-error" id="deck-error" role="alert" hidden></p>
@@ -50,7 +54,7 @@
       <h2 class="dialog-title">New storage area</h2>
       <label class="field">
         <span class="field-label">Name</span>
-        <input name="name" maxlength="80" required placeholder="e.g. Red binder, Bulk box 1, Lugia deck">
+        <input name="name" maxlength="80" required placeholder="e.g. Red binder, Bulk box 1, Trade box">
       </label>
       <label class="field">
         <span class="field-label">Type</span>

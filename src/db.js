@@ -158,6 +158,54 @@ const migrations = [
     FOREIGN KEY (game, card_id) REFERENCES cards(game, card_id)
   );
   `,
+
+  // 4: Several games. Storage areas belong to one game (everything before this was Pokémon),
+  // users remember which game they are looking at, and a deck list can hold the same card in
+  // more than one section (e.g. Magic's main deck and sideboard).
+  `
+  ALTER TABLE storage_areas ADD COLUMN game TEXT NOT NULL DEFAULT 'pokemon';
+  UPDATE storage_areas SET game = (SELECT d.game FROM decks d WHERE d.storage_id = storage_areas.id)
+    WHERE id IN (SELECT storage_id FROM decks);
+  CREATE INDEX storage_areas_user_game ON storage_areas(user_id, game);
+
+  ALTER TABLE users ADD COLUMN current_game TEXT;
+
+  CREATE TABLE deck_cards_v2 (
+    id         INTEGER PRIMARY KEY,
+    deck_id    INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+    game       TEXT NOT NULL,
+    card_id    TEXT NOT NULL,
+    quantity   INTEGER NOT NULL CHECK (quantity > 0),
+    section    TEXT NOT NULL,
+    set_code   TEXT NOT NULL DEFAULT '',
+    match_key  TEXT NOT NULL,
+    limit_key  TEXT,
+    position   INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (deck_id, game, card_id, section),
+    FOREIGN KEY (game, card_id) REFERENCES cards(game, card_id)
+  );
+  INSERT INTO deck_cards_v2 SELECT id, deck_id, game, card_id, quantity, section, set_code, match_key, limit_key,
+    position, created_at, updated_at FROM deck_cards;
+  DROP TABLE deck_cards;
+  ALTER TABLE deck_cards_v2 RENAME TO deck_cards;
+  CREATE INDEX deck_cards_deck ON deck_cards(deck_id);
+  `,
+
+  // 5: The language a physical card is printed in (provider language code, e.g. "en", "fr", "ja").
+  // Copies in different languages are kept apart, like different printings.
+  `
+  ALTER TABLE collection_entries ADD COLUMN language TEXT NOT NULL DEFAULT 'en';
+  DROP INDEX collection_entries_ungraded;
+  CREATE UNIQUE INDEX collection_entries_ungraded
+    ON collection_entries(storage_id, game, card_id, printing_id, language) WHERE grading_company_id IS NULL;
+  `,
+
+  // 6: The format a deck is built for (provider format id, e.g. "standard", "commander"); NULL = none chosen.
+  `
+  ALTER TABLE decks ADD COLUMN format TEXT;
+  `,
 ];
 
 function migrate() {

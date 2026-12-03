@@ -121,6 +121,11 @@ img { max-width: 100%; }
   content: ""; position: absolute; inset: 0; border-radius: 3px;
   background: var(--surface); border: 2px solid var(--accent); transform: rotate(-16deg) translate(-4px, 1px);
 }
+.header-start { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.game-switch {
+  width: auto; min-height: 34px; padding: 4px 30px 4px 10px;
+  font-weight: 600; font-size: 0.92rem;
+}
 .nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .nav-link {
   padding: 6px 10px; border-radius: var(--radius-sm); color: var(--muted); text-decoration: none; font-weight: 500;
@@ -241,12 +246,44 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
 .toolbar { display: flex; gap: 10px; margin-bottom: 18px; flex-wrap: wrap; }
 .toolbar .input:first-child { flex: 1 1 240px; }
+.toolbar [hidden] { display: none; }
 
 .card-grid {
   display: grid; gap: 16px;
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
 }
 .card-grid[aria-busy="true"] { opacity: .5; }
+/* Group headings span the whole row of the card grid. */
+.grid-group {
+  grid-column: 1 / -1;
+  font-size: 1.05rem;
+  margin: 18px 0 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.grid-group:first-child { margin-top: 0; }
+/* A group's tiles stay items of the card grid; a collapsed group's are hidden. */
+.grid-group-body { display: contents; }
+.grid-group-body[hidden] { display: none; }
+.grid-group-toggle {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; width: 100%;
+  background: none; border: 0; padding: 4px 0; margin: 0;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.grid-group-toggle:hover .grid-group-name { text-decoration: underline; }
+.grid-group-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.grid-group-chevron {
+  width: 8px; height: 8px; flex: none; margin: 0 4px 0 2px;
+  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(45deg); transition: transform .15s;
+}
+.grid-group-toggle[aria-expanded="false"] .grid-group-chevron { transform: rotate(-45deg); }
+.grid-group-count { font-size: .85rem; font-weight: normal; }
+.set-progress {
+  font-size: .8rem; font-weight: 600; font-variant-numeric: tabular-nums;
+  padding: 1px 8px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border);
+}
+.set-progress-done { background: var(--accent-soft); border-color: var(--accent); }
 
 .card-tile {
   display: flex; flex-direction: column;
@@ -259,7 +296,9 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 }
 .card-tile-button:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); border-color: var(--accent); }
 
-.card-img-wrap { position: relative; background: var(--surface-2); padding: 10px 10px 0; }
+/* Badges sit in a strip above the card image, never on it: card images must not be covered,
+   cropped or stamped (Scryfall's image guidelines; also simply the respectful thing for card art). */
+.card-img-wrap { position: relative; background: var(--surface-2); padding: 34px 10px 0; }
 .card-img {
   display: block; width: 100%; aspect-ratio: 245 / 342; object-fit: contain; border-radius: 6px;
 }
@@ -268,7 +307,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
   border: 2px dashed var(--border); color: var(--muted); font-weight: 600;
 }
 .qty-pill {
-  position: absolute; top: 16px; right: 16px;
+  position: absolute; top: 6px; right: 10px;
   background: var(--accent); color: var(--accent-text);
   border-radius: 999px; padding: 2px 10px; font-weight: 700; font-size: .85rem; box-shadow: var(--shadow);
 }
@@ -449,6 +488,7 @@ button.card-img-wrap:focus-visible { outline-offset: -3px; }
 .status-ok { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); }
 .status-partial { background: color-mix(in srgb, var(--kind-bulk) 20%, transparent); color: var(--kind-bulk); }
 .status-none { background: var(--surface-2); color: var(--muted); }
+.status-bad { background: var(--danger-soft); color: var(--danger); }
 
 .toolbar-end { justify-content: flex-end; }
 .notice {
@@ -475,11 +515,39 @@ button.card-img-wrap:focus-visible { outline-offset: -3px; }
   width: 44px; aspect-ratio: 245 / 342; padding: 0; border: 0; border-radius: 4px; overflow: hidden;
   background: var(--surface-2); cursor: zoom-in;
 }
-.deck-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.deck-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .deck-thumb-missing { display: block; width: 100%; height: 100%; border: 2px dashed var(--border); border-radius: 4px; }
 .deck-line-info { display: flex; flex-direction: column; min-width: 0; }
 .deck-line-name { font-weight: 600; overflow-wrap: anywhere; }
 .qty-row-inline { margin: 0; padding: 0; }
+
+/* Format picker and legality banner on the deck page. */
+#deck-tools { align-items: center; }
+.format-field { display: flex; align-items: center; gap: 8px; margin-right: auto; font-weight: 600; font-size: .92rem; }
+.format-field[hidden] { display: none; }
+.legality {
+  border-radius: var(--radius-sm); padding: 12px 16px; margin-bottom: 16px; font-size: .92rem;
+  border: 1px solid transparent;
+}
+.legality p { margin: 0; }
+.legality p + p, .legality ul + p { margin-top: 6px; }
+.legality ul { margin: 6px 0 0; padding-left: 20px; }
+.legality li + li { margin-top: 3px; }
+.legality-title { font-weight: 700; }
+.legality-info { background: var(--accent-soft); }
+.legality-ok { background: color-mix(in srgb, var(--success) 14%, transparent); border-color: color-mix(in srgb, var(--success) 40%, transparent); }
+.legality-ok .legality-title::before { content: "✓ "; color: var(--success); }
+.legality-bad { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.legality-bad .legality-title { color: var(--danger); }
+.legality-bad .legality-title::before { content: "⚠ "; }
+.deck-line-flagged { background: color-mix(in srgb, var(--danger) 7%, transparent); box-shadow: inset 3px 0 0 var(--danger); }
+.make-commander { align-self: flex-start; margin-top: 6px; min-height: 28px; font-size: .82rem; }
+.deck-line-issue { font-size: .82rem; font-weight: 600; color: var(--danger); margin-top: 2px; }
+.deck-line-issue.muted { color: var(--muted); font-weight: normal; }
+.issue-icon {
+  display: inline-grid; place-items: center; width: 15px; height: 15px; margin-right: 5px; border-radius: 50%;
+  background: var(--danger); color: #fff; font-size: .7rem; font-weight: 800; vertical-align: 1px;
+}
 
 @media (max-width: 640px) {
   .deck-line { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 8px 10px; padding: 10px 12px; }
