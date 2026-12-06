@@ -3,6 +3,7 @@ import db from '../db.js';
 import { HttpError } from '../errors.js';
 import { requireAdmin, hashPassword, validateUsername, validatePassword } from '../auth.js';
 import { listCompanies, getCompany, validateCompanyInput, companyView } from '../grading.js';
+import { getGame } from '../games/index.js';
 
 /**
  * User and grading-company management. Administrators can create and remove accounts, but - like
@@ -78,6 +79,59 @@ router.delete('/grading-companies/:id', (req, res) => {
     throw new HttpError(409, `${company.name} is used by ${n} graded card${n === 1 ? '' : 's'} and cannot be deleted. You can still rename it or change its link.`);
   }
   db.prepare('DELETE FROM grading_companies WHERE id = ?').run(company.id);
+  res.json({ ok: true });
+});
+
+
+// --- Missing-printing reports -------------------------------------------------------
+
+const reportView = (r) => {
+  let known = {};
+  try { known = JSON.parse(r.known_printings || '{}'); } catch { /* keep empty */ }
+  let gameName = r.game;
+  try { gameName = getGame(r.game).name; } catch { /* a game that is no longer offered */ }
+  return {
+    id: r.id,
+    game: r.game,
+    gameName,
+    cardId: r.card_id,
+    cardName: r.card_name,
+    setName: r.set_name,
+    number: r.number,
+    knownPrintings: Array.isArray(known.printings) ? known.printings : [],
+    knownLanguages: Array.isArray(known.languages) ? known.languages : [],
+    details: r.details,
+    reportedBy: r.username,
+    createdAt: r.created_at,
+    resolvedAt: r.resolved_at,
+  };
+};
+
+const getReport = (id) => {
+  const row = db.prepare('SELECT * FROM printing_reports WHERE id = ?').get(Number(id));
+  if (!row) throw new HttpError(404, 'Report not found.');
+  return row;
+};
+
+/** All reports, open ones first (oldest first, so they are dealt with in order), then resolved (newest first). */
+router.get('/printing-reports', (_req, res) => {
+  const rows = db.prepare(`SELECT * FROM printing_reports
+    ORDER BY resolved_at IS NOT NULL, CASE WHEN resolved_at IS NULL THEN created_at END, resolved_at DESC, id`).all();
+  res.json({ reports: rows.map(reportView) });
+});
+
+/** Mark a report resolved (e.g. added to the provider's database) or open again: { resolved: true | false }. */
+router.patch('/printing-reports/:id', (req, res) => {
+  const report = getReport(req.params.id);
+  if (typeof req.body?.resolved !== 'boolean') throw new HttpError(400, 'resolved must be true or false.');
+  db.prepare(`UPDATE printing_reports SET resolved_at = ${req.body.resolved ? "datetime('now')" : 'NULL'} WHERE id = ?`)
+    .run(report.id);
+  res.json({ report: reportView(getReport(report.id)) });
+});
+
+router.delete('/printing-reports/:id', (req, res) => {
+  const report = getReport(req.params.id);
+  db.prepare('DELETE FROM printing_reports WHERE id = ?').run(report.id);
   res.json({ ok: true });
 });
 

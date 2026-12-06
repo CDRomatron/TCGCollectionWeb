@@ -154,3 +154,75 @@ companyEditForm.addEventListener('submit', async (event) => {
 });
 
 await loadCompanies();
+
+// --- Missing printing reports ---------------------------------------------------
+
+const reportRows = document.getElementById('report-rows');
+const reportFilter = document.getElementById('report-filter');
+const reportCount = document.getElementById('report-count');
+let reports = [];
+
+function renderReports() {
+  const open = reports.filter((r) => !r.resolvedAt).length;
+  reportCount.textContent = `Reports (${open} open)`;
+  const shown = reports.filter((r) => reportFilter.value === 'all'
+    || (reportFilter.value === 'open' ? !r.resolvedAt : r.resolvedAt));
+  if (!shown.length) {
+    const what = { open: 'No open reports.', resolved: 'No resolved reports.', all: 'No reports yet.' }[reportFilter.value];
+    reportRows.replaceChildren(h('tr', {}, h('td', { colspan: '6', class: 'muted' }, what)));
+    return;
+  }
+  reportRows.replaceChildren(...shown.map((r) => h('tr', { class: r.resolvedAt ? 'row-resolved' : null },
+    h('td', {}, formatDate(r.createdAt),
+      r.resolvedAt ? h('div', { class: 'muted small' }, `Resolved ${formatDate(r.resolvedAt)}`) : null),
+    h('td', {},
+      h('strong', {}, r.cardName),
+      h('div', { class: 'muted small' }, [r.gameName, r.setName, r.number ? `#${r.number}` : ''].filter(Boolean).join(' · ')),
+      h('div', { class: 'muted small' }, 'ID ', h('code', {}, r.cardId))),
+    h('td', { class: 'cell-text' }, r.details),
+    h('td', { class: 'small' },
+      r.knownPrintings.length ? r.knownPrintings.join(', ') : h('span', { class: 'muted' }, 'None'),
+      r.knownLanguages.length ? h('div', { class: 'muted' }, r.knownLanguages.join(', ')) : null),
+    h('td', {}, r.reportedBy),
+    h('td', { class: 'cell-actions' },
+      h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => setResolved(r, !r.resolvedAt) },
+        r.resolvedAt ? 'Reopen' : 'Mark resolved'),
+      ' ',
+      h('button', { type: 'button', class: 'btn btn-ghost btn-sm btn-danger-text', onclick: () => removeReport(r) }, 'Delete')),
+  )));
+}
+
+async function loadReports() {
+  ({ reports } = await api('/admin/printing-reports'));
+  renderReports();
+}
+
+async function setResolved(report, resolved) {
+  try {
+    await api(`/admin/printing-reports/${report.id}`, { method: 'PATCH', body: { resolved } });
+    toast(resolved ? `Marked the ${report.cardName} report resolved.` : `Reopened the ${report.cardName} report.`, 'success');
+    await loadReports();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function removeReport(report) {
+  const ok = await confirmDialog({
+    title: 'Delete this report?',
+    message: `The report about ${report.cardName} will be permanently removed. To keep it, mark it resolved instead.`,
+    confirmLabel: 'Delete',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/admin/printing-reports/${report.id}`, { method: 'DELETE' });
+    toast('Report deleted.');
+    await loadReports();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+reportFilter.addEventListener('change', renderReports);
+await loadReports();

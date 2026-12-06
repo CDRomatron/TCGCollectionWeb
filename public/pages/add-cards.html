@@ -56,6 +56,7 @@
         <fieldset class="field">
           <legend class="field-label">Printing</legend>
           <div id="printing-options" class="choice-list"></div>
+          <button type="button" class="link-btn small" id="report-open" hidden>Report missing printing</button>
         </fieldset>
         <div class="field">
           <label class="check">
@@ -92,6 +93,23 @@
           <button class="btn btn-ghost" type="button" data-close>Close</button>
           <button class="btn btn-primary" type="submit" id="add-submit">Add to storage</button>
         </div>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="dialog" id="report-dialog" aria-labelledby="report-title">
+    <form id="report-form" class="dialog-body form" novalidate>
+      <h2 class="dialog-title" id="report-title">Report missing printing</h2>
+      <p class="muted" id="report-card"></p>
+      <label class="field">
+        <span class="field-label">What is missing?</span>
+        <textarea name="details" id="report-details" rows="4" maxlength="1000" required
+          placeholder="e.g. Reverse holo with a Poké Ball pattern; Japanese foil"></textarea>
+      </label>
+      <p class="muted small" id="report-note"></p>
+      <p class="form-error" id="report-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" type="button" data-close>Cancel</button>
+        <button class="btn btn-primary" type="submit" id="report-submit">Send report</button>
       </div>
     </form>
   </dialog>

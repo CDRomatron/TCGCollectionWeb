@@ -1,10 +1,11 @@
 import { Router } from 'express';
+import db from '../db.js';
 import { asyncHandler, HttpError } from '../errors.js';
 import { requireUser } from '../auth.js';
 import { listGames, getGame } from '../games/index.js';
 import { pricingFor } from '../prices.js';
 
-/** Read-only card data, proxied (and cached) from each game's data provider. */
+/** Card data, proxied (and cached) from each game's data provider, and reports of printings it is missing. */
 const router = Router();
 router.use(requireUser);
 
@@ -34,6 +35,37 @@ router.get('/:game/cards/:cardId', asyncHandler(async (req, res) => {
   const pricing = await pricingFor(req.user);
   const priceByPrinting = Object.fromEntries(card.printings.map((p) => [p.id, pricing.priceOf(game.id, card, p.id)]));
   res.json({ card, priceByPrinting });
+}));
+
+const MAX_REPORT_LENGTH = 1000;
+const MAX_REPORTS_PER_HOUR = 30;
+
+/**
+ * Report a printing (variant, language, ...) the data provider does not list for this card. The providers have
+ * no way to report these, so reports are collected for the administrator (Admin page) to pass on.
+ */
+router.post('/:game/cards/:cardId/printing-reports', asyncHandler(async (req, res) => {
+  const game = getGame(req.params.game);
+  const details = String(req.body?.details ?? '').trim();
+  if (!details) throw new HttpError(400, 'Describe what is missing.');
+  if (details.length > MAX_REPORT_LENGTH) throw new HttpError(400, `Keep it to ${MAX_REPORT_LENGTH.toLocaleString()} characters or fewer.`);
+  const { n } = db.prepare(`SELECT COUNT(*) AS n FROM printing_reports
+    WHERE user_id = ? AND created_at > datetime('now', '-1 hour')`).get(req.user.id);
+  if (n >= MAX_REPORTS_PER_HOUR) throw new HttpError(429, 'That is a lot of reports in one hour. Please try again later.');
+
+  const card = await game.getCard(req.params.cardId);
+  if (!card) throw new HttpError(404, 'Card not found.');
+  const printings = [...new Set([
+    ...(card.printings ?? []).map((p) => p.label),
+    ...(card.languages ?? []).flatMap((l) => (l.printings ?? []).map((p) => p.label)),
+  ])];
+  const languages = (card.languages ?? []).map((l) => l.label);
+  db.prepare(`INSERT INTO printing_reports
+    (user_id, username, game, card_id, card_name, set_name, number, known_printings, details)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(req.user.id, req.user.username, game.id, card.id, card.name, card.setName ?? '', card.number ?? '',
+      JSON.stringify({ printings, languages }), details);
+  res.status(201).json({ ok: true });
 }));
 
 export default router;

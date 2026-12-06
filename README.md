@@ -147,6 +147,11 @@ The database is written to `./data/`.
   TCGdex's copy of the set in that language includes the card. Magic: the languages Scryfall has for that set and
   collector number. Copies in different languages are kept apart, and are shown with that language's name and
   image where the provider has them. Each storage area records a quantity per card *per printing*.
+- **Missing printings** – the data providers have no way to report a printing they are missing, so when adding a
+  card to a storage area, **Report missing printing** (under the printing choices) sends a short note to the
+  administrator. The **Admin** page lists the reports with the card, what is missing and the printings and languages
+  the provider listed at the time; mark them resolved once passed on (e.g. by contributing to the provider's
+  database). Each user can send up to 30 reports an hour.
 - **Correcting a card** – clicking a card in a storage area shows its details, where the printing (e.g. foil or
   reverse holo) and language of some or all of its copies can be corrected, from the options the data provider lists
   for that card. Corrected copies join any copies already recorded with those details; a graded slab keeps its
@@ -226,6 +231,7 @@ Lists of storage areas, decks and the collection are for the user's selected gam
 | `GET/POST /auth/price-settings`               | Price currency and source per game (`currency`, `priceSources: { game: source }`), with the currency list |
 | `GET/POST /admin/users` · `DELETE /admin/users/:id` | User management (admin only)            |
 | `GET/POST /admin/grading-companies` · `PATCH/DELETE /admin/grading-companies/:id` | Grading companies (admin only) |
+| `GET /admin/printing-reports` · `PATCH/DELETE /admin/printing-reports/:id` | Missing printing reports; PATCH `resolved: true/false` (admin only) |
 | `GET /grading-companies`                      | Grading companies (any signed-in user)        |
 | `GET/POST /storage`                           | List / create own storage areas               |
 | `GET/PATCH/DELETE /storage/:id`               | One storage area                              |
@@ -245,6 +251,7 @@ Lists of storage areas, decks and the collection are for the user's selected gam
 | `GET /games/:game/sets`                       | Sets, grouped by series                       |
 | `GET /games/:game/cards?q=&set=&page=`        | Search cards                                  |
 | `GET /games/:game/cards/:cardId`              | Card detail incl. printings and languages     |
+| `POST /games/:game/cards/:cardId/printing-reports` | Report a printing the provider is missing (`details`) |
 
 ## Data provider rules
 

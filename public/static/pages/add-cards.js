@@ -40,6 +40,17 @@ const add = {
   language: document.getElementById('add-language'),
   section: document.getElementById('add-section'),
 };
+// "Report missing printing" (see the end of this file).
+const reportDialog = wireDialog(document.getElementById('report-dialog'));
+const report = {
+  open: document.getElementById('report-open'),
+  form: document.getElementById('report-form'),
+  card: document.getElementById('report-card'),
+  details: document.getElementById('report-details'),
+  note: document.getElementById('report-note'),
+  error: document.getElementById('report-error'),
+  submit: document.getElementById('report-submit'),
+};
 
 els.back.href = targetUrl;
 els.storageName.href = targetUrl;
@@ -245,6 +256,7 @@ async function openCard(summary) {
   syncGraded();
   add.have.textContent = '';
   add.submit.disabled = true;
+  report.open.hidden = true;
   showError(add.error, null);
   dialog.showModal();
 
@@ -263,6 +275,7 @@ async function openCard(summary) {
     add.printings.replaceChildren();
     renderLanguage();
     add.submit.disabled = false;
+    report.open.hidden = isDeck;
   } catch (err) {
     add.printings.replaceChildren();
     showError(add.error, err);
@@ -393,3 +406,39 @@ try {
   els.form.hidden = true;
   showError(els.error, err);
 }
+
+// --- Report a missing printing ------------------------------------------------------
+// The card data providers have no way to report missing printings, so reports go to the site administrator.
+
+report.open.addEventListener('click', () => {
+  if (!currentCard) return;
+  report.card.textContent = [currentCard.name, currentCard.setName, `#${currentCard.number}`].filter(Boolean).join(' · ');
+  const source = gameById(search.game)?.source?.name ?? 'the card database';
+  report.note.textContent = `Your report goes to the site administrator, who can add it to ${source}. Mention the language, finish or stamp, and anything that tells this printing apart.`;
+  report.form.reset();
+  showError(report.error, null);
+  reportDialog.showModal();
+  report.details.focus();
+});
+
+report.form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  showError(report.error, null);
+  const details = report.details.value.trim();
+  if (!details) {
+    showError(report.error, new Error('Describe what is missing.'));
+    return;
+  }
+  report.submit.disabled = true;
+  try {
+    await api(`/games/${encodeURIComponent(search.game)}/cards/${encodeURIComponent(currentCard.id)}/printing-reports`, {
+      method: 'POST', body: { details },
+    });
+    reportDialog.close();
+    toast('Thanks! Your report was sent to the administrator.', 'success');
+  } catch (err) {
+    showError(report.error, err);
+  } finally {
+    report.submit.disabled = false;
+  }
+});

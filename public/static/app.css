@@ -592,3 +592,16 @@ button.card-img-wrap:focus-visible { outline-offset: -3px; }
 #fix-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #fix-qty-field { grid-column: 1 / -1; }
 @media (max-width: 480px) { #fix-fields { grid-template-columns: 1fr; } }
+
+/* Missing printing reports (Admin) */
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.panel-head h3 { margin: 0; }
+.field-inline { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.report-table td { vertical-align: top; }
+.report-table .cell-text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 14em; }
+.report-table tr.row-resolved td { opacity: .65; }
+.report-table { font-size: .9rem; }
+.report-table td.small { font-weight: normal; }
+.report-table code { overflow-wrap: anywhere; }
+.report-table .cell-actions { white-space: nowrap; }
+.report-table .cell-actions .btn { display: block; width: 100%; margin-bottom: 4px; }

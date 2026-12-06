@@ -211,6 +211,27 @@ const migrations = [
   `
   ALTER TABLE users ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}';
   `,
+
+  // 8: Reports of printings the card data provider is missing, for the administrator to pass on upstream.
+  // The card is a snapshot (name, set, number, the printings listed at the time), so a report stays readable
+  // even if the provider changes the card later; the reporter's name is kept if their account is deleted.
+  `
+  CREATE TABLE printing_reports (
+    id             INTEGER PRIMARY KEY,
+    user_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    username       TEXT NOT NULL,
+    game           TEXT NOT NULL,
+    card_id        TEXT NOT NULL,
+    card_name      TEXT NOT NULL,
+    set_name       TEXT NOT NULL DEFAULT '',
+    number         TEXT NOT NULL DEFAULT '',
+    known_printings TEXT NOT NULL DEFAULT '[]',
+    details        TEXT NOT NULL,
+    resolved_at    TEXT,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX printing_reports_open ON printing_reports(resolved_at, created_at);
+  `,
 ];
 
 function migrate() {

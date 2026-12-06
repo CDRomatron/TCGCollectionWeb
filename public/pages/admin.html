@@ -12,7 +12,7 @@
     <div class="page-head">
       <div>
         <h1>Administration</h1>
-        <p class="muted">Manage who can sign in and the grading companies available to everyone.</p>
+        <p class="muted">Manage who can sign in and the grading companies available to everyone, and see reports of missing printings.</p>
       </div>
     </div>
 
@@ -68,6 +68,29 @@
         <table class="table">
           <thead><tr><th>Name</th><th>Lookup link</th><th>Graded cards</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
           <tbody id="company-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <h2 class="section-title">Missing printing reports</h2>
+    <p class="muted section-intro">Printings users could not find when adding a card. The card data providers have no way
+      to report these, so pass them on (e.g. by contributing to the provider's database), then mark them resolved.</p>
+    <section class="panel">
+      <div class="panel-head">
+        <h3 id="report-count">Reports</h3>
+        <label class="field field-inline">
+          <span class="field-label">Show</span>
+          <select id="report-filter">
+            <option value="open">Open</option>
+            <option value="resolved">Resolved</option>
+            <option value="all">All</option>
+          </select>
+        </label>
+      </div>
+      <div class="table-wrap">
+        <table class="table report-table">
+          <thead><tr><th>Reported</th><th>Card</th><th>Missing</th><th>Listed now</th><th>By</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+          <tbody id="report-rows"></tbody>
         </table>
       </div>
     </section>
