@@ -58,6 +58,12 @@
         <input type="checkbox" name="replace" id="paste-replace" checked>
         <span>Replace the current list</span>
       </label>
+      <label class="check">
+        <input type="checkbox" name="addToDeckBox" id="paste-add-box">
+        <span>Also add these cards to the deck's storage area, as cards I own</span>
+      </label>
+      <p class="muted small">Only copies the deck box doesn't hold yet are added, as each card's first printing
+        (e.g. Normal / Non-foil) in English where it exists. You can change printings in the storage area afterwards.</p>
       <p class="form-error" id="paste-error" role="alert" hidden></p>
       <ul class="problem-list" id="paste-problems" hidden></ul>
       <div class="dialog-actions">

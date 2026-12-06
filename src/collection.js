@@ -136,6 +136,26 @@ export async function refreshPrices() {
   }
 }
 
+/**
+ * Add ungraded copies of one card + printing + language to a storage area, merging with copies already there.
+ * The card must already be saved (saveCard). Callers own the transaction.
+ */
+export function addCopies(storageId, gameId, cardId, printing, language, quantity) {
+  const existing = db.prepare(`SELECT id, quantity FROM collection_entries
+    WHERE storage_id = ? AND game = ? AND card_id = ? AND printing_id = ? AND language = ? AND grading_company_id IS NULL`)
+    .get(storageId, gameId, cardId, printing.id, language);
+  const total = (existing?.quantity ?? 0) + quantity;
+  if (total > MAX_QUANTITY) throw new HttpError(400, `Quantity cannot exceed ${MAX_QUANTITY}.`);
+  if (existing) {
+    db.prepare(`UPDATE collection_entries SET quantity = ?, updated_at = datetime('now') WHERE id = ?`).run(total, existing.id);
+  } else {
+    db.prepare(`INSERT INTO collection_entries
+      (storage_id, game, card_id, printing_id, printing_label, language, quantity) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(storageId, gameId, cardId, printing.id, printing.label, language, quantity);
+  }
+  db.prepare(`UPDATE storage_areas SET updated_at = datetime('now') WHERE id = ?`).run(storageId);
+}
+
 /** Store (or refresh) the local snapshot of a card from its game's data provider. */
 export function saveCard(gameId, card) {
   db.prepare(`

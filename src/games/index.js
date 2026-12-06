@@ -1,5 +1,6 @@
 import { HttpError } from '../errors.js';
 import pokemon from './pokemon-tcgdex.js';
+import pokemonAsia from './pokemon-asia-tcgdex.js';
 import mtg from './mtg-scryfall.js';
 
 /**
@@ -33,7 +34,7 @@ import mtg from './mtg-scryfall.js';
  * To add another game (e.g. Yu-Gi-Oh!), write another provider and register it here.
  * The first game is the default for new users.
  */
-const games = [pokemon, mtg];
+const games = [pokemon, pokemonAsia, mtg];
 const byId = new Map(games.map((g) => [g.id, g]));
 
 export function listGames() {

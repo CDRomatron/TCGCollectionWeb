@@ -432,7 +432,8 @@ const TYPE_SECTIONS = {
 };
 
 /** Deck name: the front face of a double-faced card ("Delver of Secrets // Insectile Aberration"). */
-const deckName = (name) => normalizeName(String(name).split(' // ')[0]);
+// Two-faced and split cards are named by their front face. Scryfall writes "A // B"; some exports write "A / B".
+const deckName = (name) => normalizeName(String(name).split(/\s+\/\/?\s+/)[0]);
 
 const NUMBER_WORDS = {
   two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
@@ -559,8 +560,14 @@ async function resolveDeckLine(line) {
   // Last resort: Scryfall's own name matching, then that card's newest paper printing.
   const exact = await cached('named', DAY, '/cards/named', { exact: line.name });
   if (exact?.oracle_id) {
-    const paper = await search(`oracleid:${exact.oracle_id} game:paper`);
-    if (paper?.data?.[0]) return detail(paper.data[0]);
+    // Still honour the line's set and collector number when that card has a printing there.
+    const prints = (await search(`oracleid:${exact.oracle_id} game:paper`))?.data ?? [];
+    const set = line.setCode.toLowerCase();
+    const number = String(line.number).toLowerCase();
+    const pick = (set && number && prints.find((p) => p.set === set && String(p.collector_number).toLowerCase() === number))
+      || (set && prints.find((p) => p.set === set))
+      || prints[0];
+    if (pick) return detail(pick);
   }
   return null;
 }

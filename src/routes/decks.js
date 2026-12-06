@@ -3,7 +3,7 @@ import db, { transaction } from '../db.js';
 import { asyncHandler, HttpError } from '../errors.js';
 import { requireUser } from '../auth.js';
 import { getGame } from '../games/index.js';
-import { saveCard, moveCopies, refreshNamePrices, staleNamePriceCards } from '../collection.js';
+import { saveCard, moveCopies, addCopies, refreshNamePrices, staleNamePriceCards } from '../collection.js';
 import { requestedGame } from './storage.js';
 import { pricingFor } from '../prices.js';
 
@@ -576,12 +576,18 @@ router.delete('/:id/cards/:lineId', asyncHandler(async (req, res) => {
   res.json(await deckDetail(deck, req.user));
 }));
 
-/** Import a pasted deck list. All-or-nothing: if any line has a problem, nothing changes. */
+/**
+ * Import a pasted deck list. All-or-nothing: if any line has a problem, nothing changes.
+ * `addToDeckBox: true` also records the imported cards as physical cards in the deck's storage area: for each
+ * imported line, the copies the deck box does not hold yet (so importing again does not double them), as the
+ * card's first printing in its default language.
+ */
 router.post('/:id/import', asyncHandler(async (req, res) => {
   const deck = ownedDeck(req.user.id, req.params.id);
   const game = deckGame(deck.game);
   const text = String(req.body?.text ?? '');
   const replace = req.body?.replace !== false;
+  const addToDeckBox = req.body?.addToDeckBox === true;
   if (text.length > 20000) throw new HttpError(400, 'That deck list is too long.');
 
   const { lines, problems } = game.deck.parseList(text);
@@ -631,15 +637,33 @@ router.post('/:id/import', asyncHandler(async (req, res) => {
       : 'The list breaks the copy limit. Nothing was changed.', [...problems, ...overLimit]);
   }
 
-  transaction(() => {
+  const addedToDeckBox = transaction(() => {
     if (replace) db.prepare('DELETE FROM deck_cards WHERE deck_id = ?').run(deck.id);
     for (const { card, rules, quantity } of incoming.values()) {
       saveCard(game.id, card);
       upsertLine(deck, card, rules, quantity, { add: true });
     }
     touch(deck.id);
+    if (!addToDeckBox) return 0;
+
+    // Fill the deck box with what the imported lines still lack.
+    const cards = new Map([...incoming.values()].map(({ card }) => [card.id, card]));
+    let added = 0;
+    for (const line of withDeckBoxCounts(game, deck, loadLines(deck.id))) {
+      const card = cards.get(line.card_id);
+      const short = line.quantity - line.in_deck_box;
+      if (!card || short <= 0) continue;
+      const printing = card.printings?.[0] ?? { id: 'default', label: 'Default' };
+      addCopies(deck.storage_id, game.id, card.id, printing, card.defaultLanguage ?? 'en', short);
+      added += short;
+    }
+    return added;
   });
-  res.json({ ...(await deckDetail(deck, req.user)), imported: [...incoming.values()].reduce((sum, i) => sum + i.quantity, 0) });
+  res.json({
+    ...(await deckDetail(deck, req.user)),
+    imported: [...incoming.values()].reduce((sum, i) => sum + i.quantity, 0),
+    addedToDeckBox,
+  });
 }));
 
 router.get('/:id/export', (req, res) => {

@@ -6,6 +6,9 @@ in which printing, and where each one physically lives (bulk boxes, binders, dec
 Supported games, picked from the dropdown next to the site name:
 
 - **Pokémon TCG**, with card data from [TCGdex](https://tcgdex.dev)
+- **Pokémon TCG (Asia)**: the cards printed for Asian markets (Japan, Korea, Taiwan and Hong Kong, mainland China,
+  Indonesia, Thailand), also from TCGdex. These are separate sets with their own ids (SV2a, S12a, …), so they are a
+  game of their own; see [Pokémon TCG (Asia)](#pokémon-tcg-asia) below.
 - **Magic: The Gathering**, with card data from [Scryfall](https://scryfall.com/docs/api) (paper printings only)
 
 Other games (Yu-Gi-Oh!, …) can be added as extra data providers.
@@ -49,7 +52,7 @@ The database is written to `./data/`.
 | `ADMIN_USERNAME`  | `admin`                       | First-run admin username                                       |
 | `ADMIN_PASSWORD`  | *(random, printed in logs)*   | First-run admin password (min. 8 characters)                   |
 | `ADMIN_RESET_PASSWORD` | `false`                  | `true` forces the admin password to `ADMIN_PASSWORD` on every start (testing / lost password; short passwords allowed) |
-| `TCGDEX_LANG`     | `en`                          | Language Pokémon cards are searched and named in (`en`, `fr`, `de`, …); a card's printed language is chosen per copy |
+| `TCGDEX_LANG`     | `en`                          | Language Pokémon TCG (international) cards are searched and named in (`en`, `fr`, `de`, …); a card's printed language is chosen per copy. Pokémon TCG (Asia) is not affected |
 | `SESSION_DAYS`    | `30`                          | How long a sign-in lasts                                       |
 | `COOKIE_SECURE`   | `false`                       | Set `true` when served over HTTPS                              |
 | `TRUST_PROXY`     | `false`                       | Set `true` / hop count when behind a reverse proxy             |
@@ -66,7 +69,10 @@ The database is written to `./data/`.
   format (`Pokémon: 20` / `4 Slowpoke SCR 57` …). Pokémon rules: at most 4 cards with the same name (Basic Energy is
   unlimited). **Build deck from collection** previews, then moves, matching ungraded cards from non-deck storage areas
   into the deck's storage area: a Pokémon line needs the same name *and set*; Trainer and Energy lines only need the
-  same name. A deck can only be deleted once its storage area is empty.
+  same name. A deck can only be deleted once its storage area is empty. When pasting a list, **Also add these
+  cards to the deck's storage area** records the imported cards as physical cards in the deck box: only the copies
+  it does not hold yet (so importing again does not double them), as each card's first printing in its default
+  language.
 - **Magic decks** – paste Arena (`Deck` / `Sideboard` headings, `4 Lightning Bolt (M10) 146`) or MTGO format
   (`4 Lightning Bolt`, sideboard after a blank line or `SB:`). Constructed rules: at least 60 main-deck cards and at
   most 4 of a name across main deck and sideboard. Basic lands and "any number" cards (Relentless Rats, …) are
@@ -146,6 +152,25 @@ The database is written to `./data/`.
   (PSA, BGS, CGC and Ace to start with) are managed by the administrator on the **Admin** page; in a lookup link,
   `{cert}` is replaced by the certification number.
 
+## Pokémon TCG (Asia)
+
+Built from TCGdex's Japanese, Korean, Chinese (Traditional and Simplified), Indonesian and Thai catalogues:
+
+- **Sets** are the union of those catalogues, grouped by language and series ("Japanese · スカーレット&バイオレット").
+  A set belongs to the first language that lists it (Japanese where TCGdex has it), and its cards are named in that
+  language. A copy can be in any of the six languages the card was printed in.
+- **Search** by the card's own name (ピカチュウ, 皮卡丘, Pikachu for Indonesian sets), or by an English Pokémon name:
+  "Pikachu" also finds the Asian cards of that Pokémon by its Pokédex number. Trainer and Energy cards can only be
+  found by their local name (ハイパーボール, not Ultra Ball) or by browsing the set.
+- **Lists** (collection import, deck lists) use the set id instead of an abbreviation, which Asian sets do not have:
+  `4 ピカチュウ SV2a 25`. In a collection list the name may be in any language the card was printed in, and the copies
+  are added in that language.
+- **Prices** come from Cardmarket only (TCGdex has no TCGplayer prices for these cards), so there is no choice of
+  source on the Account page.
+- **Decks** use the usual Pokémon deck rules (60 cards, 4 of a name), but no formats: TCGdex's Standard and
+  Expanded legality is for the international game, and marks every Asian card as not legal.
+- TCGdex does not have pictures for every Asian card yet (many Korean, Chinese and Indonesian cards have none).
+
 ## Project layout
 
 ```
@@ -161,7 +186,9 @@ src/
   games/
     index.js           Game registry + provider interface
     names.js           Card-name normalisation for comparisons
-    pokemon-tcgdex.js  Pokémon provider backed by TCGdex, incl. deck rules and deck-list parsing
+    pokemon-tcgdex.js  Pokémon provider backed by TCGdex, incl. deck rules and deck-list parsing; also the
+                       builder (createTcgdexGame) both Pokémon games are made with
+    pokemon-asia-tcgdex.js  Pokémon TCG (Asia): TCGdex's Asian-language catalogues
     mtg-scryfall.js    Magic provider backed by Scryfall (rate-limited; backs off on HTTP 429), incl. deck rules
 public/
   pages/               HTML pages
@@ -206,7 +233,7 @@ Lists of storage areas, decks and the collection are for the user's selected gam
 | `GET/POST /decks` · `GET/PATCH/DELETE /decks/:id` | Decks (creating one also creates its Deck storage area); `name`, `format` (empty for none). A deck's detail includes `check.problems` and per-line `issues` |
 | `POST /decks/:id/cards` · `PATCH/DELETE /decks/:id/cards/:lineId` | Edit the deck list (`cardId, quantity`, Magic: `section`) |
 | `POST /decks/:id/cards/:lineId/move`         | Move copies to another section (`section`, optional `quantity`; Magic) |
-| `POST /decks/:id/import`                      | Import pasted list (`text, replace`); all-or-nothing, returns `problems` |
+| `POST /decks/:id/import`                      | Import pasted list (`text, replace, addToDeckBox`); all-or-nothing, returns `problems` |
 | `GET /decks/:id/export`                       | Deck list as text                             |
 | `POST /decks/:id/build`                       | Build from collection (`dryRun: true` previews) |
 | `GET /games`                                  | Supported games                               |

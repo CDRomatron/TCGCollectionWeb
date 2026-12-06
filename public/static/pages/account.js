@@ -24,7 +24,7 @@ async function loadPriceSettings() {
 
   // One choice per game that has more than one price source.
   document.getElementById('price-sources').replaceChildren(...games
-    .filter((g) => g.priceSources?.length)
+    .filter((g) => g.priceSources?.length > 1)
     .map((g) => h('fieldset', { class: 'field price-source' },
       h('legend', { class: 'field-label' }, `${g.name} prices`),
       ...g.priceSources.map((s) => h('label', { class: 'choice' },

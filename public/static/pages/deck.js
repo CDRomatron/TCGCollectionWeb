@@ -297,6 +297,7 @@ function openPaste() {
   showError(pasteError, null);
   showProblems(null);
   document.getElementById('paste-replace').checked = true;
+  document.getElementById('paste-add-box').checked = false;
   pasteDialog.showModal();
   document.getElementById('paste-text').focus();
 }
@@ -311,6 +312,7 @@ pasteForm.addEventListener('submit', async (event) => {
     return;
   }
   const replace = document.getElementById('paste-replace').checked;
+  const addToDeckBox = document.getElementById('paste-add-box').checked;
   if (replace && lines.length) {
     const ok = await confirmDialog({
       title: 'Replace the deck list?',
@@ -322,11 +324,12 @@ pasteForm.addEventListener('submit', async (event) => {
   pasteSubmit.disabled = true;
   pasteSubmit.textContent = 'Importing…';
   try {
-    const result = await api(`/decks/${deckId}/import`, { method: 'POST', body: { text, replace } });
+    const result = await api(`/decks/${deckId}/import`, { method: 'POST', body: { text, replace, addToDeckBox } });
     applyDetail(result);
     pasteDialog.close();
     document.getElementById('paste-text').value = '';
-    toast(`Imported ${pluralize(result.imported, 'card')}.`, 'success');
+    toast(`Imported ${pluralize(result.imported, 'card')}${addToDeckBox
+      ? `; added ${pluralize(result.addedToDeckBox, 'card')} to the deck box` : ''}.`, 'success');
   } catch (err) {
     showError(pasteError, err);
     showProblems(err.problems);
