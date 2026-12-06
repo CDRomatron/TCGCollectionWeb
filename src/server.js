@@ -9,6 +9,7 @@ import adminRoutes from './routes/admin.js';
 import storageRoutes, { listCollection, MAX_IMPORT_BYTES } from './routes/storage.js';
 import catalogRoutes from './routes/catalog.js';
 import deckRoutes from './routes/decks.js';
+import transferRoutes, { MAX_TRANSFER_BYTES } from './routes/transfer.js';
 import { listCompanies } from './grading.js';
 import { imageHosts } from './games/index.js';
 import { backfillGroups, refreshPrices } from './collection.js';
@@ -48,6 +49,7 @@ app.use((_req, res, next) => {
 
 // Imported collection lists can be large; everything else stays small.
 app.use('/api/storage/:id/import', express.json({ limit: MAX_IMPORT_BYTES + 64 * 1024 }));
+app.use('/api/transfer/import', express.json({ limit: MAX_TRANSFER_BYTES + 64 * 1024 }));
 app.use(express.json({ limit: '50kb' }));
 app.use(loadUser);
 
@@ -71,6 +73,7 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/storage', storageRoutes);
 app.get('/api/collection', requireUser, listCollection);
 app.use('/api/decks', deckRoutes);
+app.use('/api/transfer', transferRoutes);
 app.use('/api/games', catalogRoutes);
 app.get('/api/grading-companies', requireUser, (_req, res) => res.json({ companies: listCompanies() }));
 app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Not found.')));

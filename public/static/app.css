@@ -605,3 +605,6 @@ button.card-img-wrap:focus-visible { outline-offset: -3px; }
 .report-table code { overflow-wrap: anywhere; }
 .report-table .cell-actions { white-space: nowrap; }
 .report-table .cell-actions .btn { display: block; width: 100%; margin-bottom: 4px; }
+
+/* Import collection (Full collection page) */
+#transfer-progress { width: 100%; height: 10px; accent-color: var(--accent); }

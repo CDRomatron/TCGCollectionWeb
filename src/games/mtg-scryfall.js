@@ -1,6 +1,7 @@
 import { HttpError } from '../errors.js';
 import { TtlCache } from './cache.js';
 import { normalizeName } from './names.js';
+import { splitCsv } from '../csv.js';
 
 /**
  * Magic: The Gathering provider backed by Scryfall (https://scryfall.com/docs/api).
@@ -405,6 +406,28 @@ async function getCard(cardId) {
   };
 }
 
+/**
+ * Several cards by id at once (75 per Scryfall request), for importing a whole collection. Faster than getCard,
+ * but without the per-language lookups: `languages` holds only the card's own language and `languagesComplete`
+ * is false, so other languages cannot be checked. Returns Map(cardId -> CardDetail); unknown ids are left out.
+ */
+async function getCards(cardIds) {
+  const ids = [...new Set(cardIds.map(String))].filter((id) => UUID.test(id));
+  const found = await lookupCollection(ids.map((id) => ({ id })));
+  const cards = new Map();
+  for (const id of ids) {
+    const card = found.get(identKey({ id }));
+    if (!card) continue;
+    cards.set(id, {
+      ...detail(card),
+      languages: [languageEntry(card, card.lang, card)],
+      languagesComplete: false,
+      defaultLanguage: card.lang,
+    });
+  }
+  return cards;
+}
+
 // --- Deck lists ---------------------------------------------------------------
 
 /*
@@ -636,39 +659,6 @@ function looksLikeCsv(text) {
   if (!/[,;\t]/.test(first)) return false;
   const columns = first.split(/[,;\t]/).map((f) => f.trim().replace(/^"|"$/g, ''));
   return columns.includes('scryfall id') || columns.includes('quantity') || columns.includes('set code');
-}
-
-/**
- * Split CSV text into rows of fields. Handles quoted fields ("a, b", doubled "" quotes, line breaks
- * inside quotes) and comma, semicolon or tab delimiters. Each row remembers the line it starts on.
- */
-function splitCsv(text, delimiter) {
-  const rows = [];
-  let row = [];
-  let field = '';
-  let quoted = false;
-  let line = 1;
-  let rowLine = 1;
-  const src = String(text ?? '');
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (quoted) {
-      if (ch === '"' && src[i + 1] === '"') { field += '"'; i++; }
-      else if (ch === '"') quoted = false;
-      else { if (ch === '\n') line++; field += ch; }
-      continue;
-    }
-    if (ch === '"' && field === '') quoted = true;
-    else if (ch === delimiter) { row.push(field); field = ''; }
-    else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && src[i + 1] === '\n') i++;
-      row.push(field);
-      rows.push({ lineNo: rowLine, fields: row });
-      row = []; field = ''; line++; rowLine = line;
-    } else field += ch;
-  }
-  if (field !== '' || row.length) { row.push(field); rows.push({ lineNo: rowLine, fields: row }); }
-  return rows.filter((r) => r.fields.some((f) => f.trim() !== ''));
 }
 
 const MANABOX_FINISHES = { normal: null, nonfoil: null, '': null, foil: 'foil', etched: 'etched' };
@@ -1005,6 +995,7 @@ export default {
   listSets,
   searchCards,
   getCard,
+  getCards,
   languageLabel,
   groupings: { type: TYPE_GROUPS, colour: COLOUR_GROUPS },
   describeGroups,

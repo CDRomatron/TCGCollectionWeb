@@ -400,6 +400,11 @@ async function load() {
     ]);
     storage = s.storage;
     entries = e.entries;
+    if (isCollection) {
+      transferGame = game;
+      document.getElementById('transfer-actions').hidden = false;
+      document.getElementById('export-link').href = `/api/transfer/export?game=${encodeURIComponent(game)}`;
+    }
     kinds = list.kinds;
     allStorage = list.storage;
     renderHeader();
@@ -789,6 +794,111 @@ importForm.addEventListener('submit', async (event) => {
 });
 
 document.getElementById('import-btn').addEventListener('click', openImport);
+
+// --- Import a whole collection (Full collection page) ---------------------------------------
+
+let transferGame = null;
+const transferDialog = wireDialog(document.getElementById('transfer-dialog'));
+const tr = {
+  form: document.getElementById('transfer-form'),
+  help: document.getElementById('transfer-help'),
+  file: document.getElementById('transfer-file'),
+  progressField: document.getElementById('transfer-progress-field'),
+  progress: document.getElementById('transfer-progress'),
+  status: document.getElementById('transfer-status'),
+  error: document.getElementById('transfer-error'),
+  problems: document.getElementById('transfer-problems'),
+  submit: document.getElementById('transfer-submit'),
+  close: document.getElementById('transfer-close'),
+};
+let transferRunning = false;
+
+function showTransferProblems(problems) {
+  tr.problems.hidden = !problems?.length;
+  tr.problems.replaceChildren(...(problems ?? []).map((p) => h('li', {},
+    p.lineNo ? h('strong', {}, `Line ${p.lineNo}: `) : null, p.message)));
+}
+
+document.getElementById('transfer-btn').addEventListener('click', () => {
+  if (transferRunning) { transferDialog.showModal(); return; }
+  const gameName = currentGame()?.name ?? 'this game';
+  tr.help.textContent = `Choose a CSV made with Export CSV (here or on another server) for ${gameName}. `
+    + 'Cards are added to the storage areas and decks with the same names, which are created when missing; '
+    + 'nothing you already have is removed, so importing the same file twice adds its cards twice.';
+  tr.form.reset();
+  tr.progressField.hidden = true;
+  tr.close.textContent = 'Cancel';
+  showError(tr.error, null);
+  showTransferProblems(null);
+  transferDialog.showModal();
+});
+
+// While an import runs, closing the dialog only hides it; the import carries on and the page refreshes after.
+transferDialog.addEventListener('cancel', (event) => { if (transferRunning) event.preventDefault(); });
+
+function showTransferProgress(job) {
+  tr.progressField.hidden = false;
+  tr.progress.max = Math.max(1, job.total);
+  tr.progress.value = job.done;
+  tr.status.textContent = job.waiting
+    ? 'The card database asked us to slow down; continuing in a minute…'
+    : job.status === 'saving' ? 'Saving…'
+      : `Looking up cards: ${job.done.toLocaleString()} of ${job.total.toLocaleString()}`;
+}
+
+tr.form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (transferRunning) return;
+  showError(tr.error, null);
+  showTransferProblems(null);
+  const file = tr.file.files?.[0];
+  if (!file) {
+    showError(tr.error, new Error('Choose an exported CSV file first.'));
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    showError(tr.error, new Error('That file is too large (10 MB max).'));
+    return;
+  }
+  transferRunning = true;
+  tr.submit.disabled = true;
+  tr.file.disabled = true;
+  tr.close.textContent = 'Hide';
+  try {
+    let { job } = await api('/transfer/import', { method: 'POST', body: { game: transferGame, text: await file.text() } });
+    while (!['done', 'failed'].includes(job.status)) {
+      showTransferProgress(job);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      ({ job } = await api(`/transfer/import/${job.id}`));
+    }
+    if (job.status === 'failed') {
+      tr.progressField.hidden = true;
+      showError(tr.error, new Error(job.error));
+      showTransferProblems(job.problems);
+      if (!transferDialog.open) toast(job.error, 'error');
+      return;
+    }
+    const r = job.result;
+    const parts = [
+      pluralize(r.copiesAdded + r.gradedAdded, 'card'),
+      r.deckLinesAdded ? pluralize(r.deckLinesAdded, 'deck list line') : null,
+      r.storageAreasCreated ? `${pluralize(r.storageAreasCreated, 'new storage area')}` : null,
+      r.decksCreated ? `${pluralize(r.decksCreated, 'new deck')}` : null,
+    ].filter(Boolean);
+    transferDialog.close();
+    toast(`Imported ${parts.join(', ')}.${r.gradedSkipped ? ` ${pluralize(r.gradedSkipped, 'graded slab')} already recorded were skipped.` : ''}`, 'success');
+    await load();
+  } catch (err) {
+    tr.progressField.hidden = true;
+    showError(tr.error, err);
+    showTransferProblems(err.problems);
+  } finally {
+    transferRunning = false;
+    tr.submit.disabled = false;
+    tr.file.disabled = false;
+    tr.close.textContent = 'Close';
+  }
+});
 
 await initPage('storage');
 await load();

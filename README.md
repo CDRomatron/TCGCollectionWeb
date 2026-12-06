@@ -110,6 +110,19 @@ The database is written to `./data/`.
   language recorded, like cards added by hand. Condition, prices, misprint/altered/signed/proxy flags and dates are
   not stored. All-or-nothing: if a line cannot be read, or its set/number is a different card, nothing is imported
   and every problem is listed. Optionally replaces the storage area's current contents. Up to 5,000 lines / 1 MB.
+- **Moving a collection (CSV)** – on the **Full collection** page, **Export CSV** downloads the whole collection of
+  the selected game: every storage area (empty ones too) with its cards (printing, language, quantity, grading and
+  cert number) and every deck with its deck list and format. **Import CSV** reads such a file, here or on another
+  server running this app, for the same game. Cards go into the storage areas and decks with the same names and
+  types, which are created when missing (areas that share a name stay separate); nothing is removed, so importing a
+  file twice adds its cards twice, except graded slabs already recorded, which are skipped. Every card is looked up
+  with the data provider first, in the background with a progress bar (Magic: 75 cards per request with pauses,
+  about a minute for 2,500 different cards; if the provider asks to slow down, the import waits and carries on).
+  All-or-nothing: if a row has a problem (another game, unknown card, printing or language, unknown grading company,
+  …), nothing is imported and the problems are listed. Up to 50,000 rows / 10 MB. Columns: `game, type
+  (storage | card | deck), storage_ref, storage_area, storage_kind, storage_description, deck, deck_format, section,
+  card_id, name, set_id, set_name, number, printing_id, printing, language, quantity, grading_company, cert_number`
+  (name and set columns are for people reading the file; the import goes by `card_id`).
 - **Sorting** – by **Release date** (oldest or newest set first, then collector number; the default), set name and
   number, card name, quantity, recently changed or value; the choice is remembered in the browser. Release order:
   Magic uses each set's release date from Scryfall; TCGdex lists no dates per set, so a Pokémon set is placed by
@@ -196,7 +209,8 @@ src/
   grading.js           Grading companies and cert lookup links
   collection.js        Shared helpers: card snapshots, moving copies, background upkeep (groups, prices)
   prices.js            Exchange rates, per-user price settings, pricing cards
-  routes/              JSON API: auth, admin, storage, decks, games (catalog)
+  csv.js               Reading and writing CSV
+  routes/              JSON API: auth, admin, storage, decks, games (catalog), transfer (CSV export/import)
   games/
     index.js           Game registry + provider interface
     names.js           Card-name normalisation for comparisons
@@ -245,6 +259,8 @@ Lists of storage areas, decks and the collection are for the user's selected gam
 | `POST /storage/:id/cards/:entryId/move`       | Move copies to another of your storage areas (`toStorageId, quantity`) |
 | `POST /storage/:id/cards/:entryId/correct`    | Correct the printing / language of copies (`printingId, language`, optional `quantity`) |
 | `GET/POST /storage/:id/import`                | Import format help · import a text list (`text, replace`); all-or-nothing, returns `problems` |
+| `GET /transfer/export?game=`                  | The game's whole collection as CSV (download)  |
+| `POST /transfer/import` · `GET /transfer/import/:id` | Start importing an exported CSV (`game, text`; returns a job) · the job's progress and result |
 | `GET /collection`                             | Every card in all of your storage areas, with its storage area |
 | `GET/POST /decks` · `GET/PATCH/DELETE /decks/:id` | Decks (creating one also creates its Deck storage area); `name`, `format` (empty for none). A deck's detail includes `check.problems` and per-line `issues` |
 | `POST /decks/:id/cards` · `PATCH/DELETE /decks/:id/cards/:lineId` | Edit the deck list (`cardId, quantity`, Magic: `section`) |

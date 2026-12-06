@@ -400,7 +400,7 @@ const currentForLimits = (rows) => rows.map((r) => ({
   id: r.id, name: r.name, quantity: r.quantity, limitKey: r.limit_key, cardId: r.card_id, section: r.section,
 }));
 
-function upsertLine(deck, card, rules, quantity, { add }) {
+export function upsertLine(deck, card, rules, quantity, { add }) {
   const position = (db.prepare('SELECT MAX(position) AS p FROM deck_cards WHERE deck_id = ?').get(deck.id).p ?? 0) + 1;
   db.prepare(`INSERT INTO deck_cards (deck_id, game, card_id, quantity, section, set_code, match_key, limit_key, position)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
