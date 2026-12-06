@@ -147,6 +147,10 @@ The database is written to `./data/`.
   TCGdex's copy of the set in that language includes the card. Magic: the languages Scryfall has for that set and
   collector number. Copies in different languages are kept apart, and are shown with that language's name and
   image where the provider has them. Each storage area records a quantity per card *per printing*.
+- **Correcting a card** – clicking a card in a storage area shows its details, where the printing (e.g. foil or
+  reverse holo) and language of some or all of its copies can be corrected, from the options the data provider lists
+  for that card. Corrected copies join any copies already recorded with those details; a graded slab keeps its
+  grading.
 - **Graded cards** – a card can be marked as graded with a grading company and certification number. Each slab is
   recorded individually (quantity 1), and the cert number links to the company's online lookup. Grading companies
   (PSA, BGS, CGC and Ace to start with) are managed by the administrator on the **Admin** page; in a lookup link,
@@ -228,6 +232,7 @@ Lists of storage areas, decks and the collection are for the user's selected gam
 | `GET/POST /storage/:id/cards`                 | Contents / add cards (`cardId, printingId, language, quantity`, or `graded, gradingCompanyId, certNumber`) |
 | `PATCH/DELETE /storage/:id/cards/:entryId`    | Change quantity (0 removes) / remove          |
 | `POST /storage/:id/cards/:entryId/move`       | Move copies to another of your storage areas (`toStorageId, quantity`) |
+| `POST /storage/:id/cards/:entryId/correct`    | Correct the printing / language of copies (`printingId, language`, optional `quantity`) |
 | `GET/POST /storage/:id/import`                | Import format help · import a text list (`text, replace`); all-or-nothing, returns `problems` |
 | `GET /collection`                             | Every card in all of your storage areas, with its storage area |
 | `GET/POST /decks` · `GET/PATCH/DELETE /decks/:id` | Decks (creating one also creates its Deck storage area); `name`, `format` (empty for none). A deck's detail includes `check.problems` and per-line `issues` |

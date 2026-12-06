@@ -587,3 +587,8 @@ button.card-img-wrap:focus-visible { outline-offset: -3px; }
 
 .dialog-preview { width: min(420px, calc(100vw - 32px)); }
 .dialog-preview img { width: 100%; aspect-ratio: 245 / 342; object-fit: contain; border-radius: 10px; background: var(--surface-2); }
+
+/* Correct details (card dialog): printing and language side by side, copies below */
+#fix-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#fix-qty-field { grid-column: 1 / -1; }
+@media (max-width: 480px) { #fix-fields { grid-template-columns: 1fr; } }

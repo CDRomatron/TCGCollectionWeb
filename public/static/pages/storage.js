@@ -502,7 +502,8 @@ function openCard(entry) {
   card.qty.max = String(entry.quantity);
   card.qty.value = '1';
   showError(card.error, null);
-  cardDialog.showModal();
+  if (!cardDialog.open) cardDialog.showModal();
+  loadFix(entry);
 }
 
 card.form.addEventListener('click', (event) => {
@@ -544,6 +545,113 @@ card.form.addEventListener('submit', async (event) => {
     showError(card.error, err);
   } finally {
     card.submit.disabled = false;
+  }
+});
+
+// --- Correct printing & language ---------------------------------------------------
+
+const fix = {
+  form: document.getElementById('fix-form'),
+  loading: document.getElementById('fix-loading'),
+  fields: document.getElementById('fix-fields'),
+  printing: document.getElementById('fix-printing'),
+  language: document.getElementById('fix-language'),
+  qtyField: document.getElementById('fix-qty-field'),
+  qty: document.getElementById('fix-qty'),
+  error: document.getElementById('fix-error'),
+  submit: document.getElementById('fix-submit'),
+};
+const cardDetails = new Map(); // "game|cardId" -> CardDetail promise
+let fixCard = null;
+
+function fixPrintings() {
+  const language = fixCard?.languages?.find((l) => l.id === fix.language.value);
+  return language?.printings ?? fixCard?.printings ?? [];
+}
+
+function fillFixPrintings(selected) {
+  const printings = fixPrintings();
+  fix.printing.replaceChildren(...printings.map((p) => h('option', { value: p.id }, p.label)));
+  fix.printing.value = printings.some((p) => p.id === selected) ? selected : printings[0]?.id ?? '';
+}
+
+function updateFixSubmit() {
+  fix.submit.disabled = !fixCard || !openEntry || !fix.printing.value
+    || (fix.printing.value === openEntry.printingId && fix.language.value === openEntry.language);
+}
+
+/** Offer the printings and languages the data provider has for this card. */
+async function loadFix(entry) {
+  fixCard = null;
+  fix.fields.hidden = true;
+  fix.loading.hidden = false;
+  fix.loading.textContent = "Loading this card's printings and languages…";
+  fix.submit.disabled = true;
+  showError(fix.error, null);
+  const key = `${entry.game}|${entry.cardId}`;
+  if (!cardDetails.has(key)) {
+    const request = api(`/games/${encodeURIComponent(entry.game)}/cards/${encodeURIComponent(entry.cardId)}`).then((r) => r.card);
+    request.catch(() => cardDetails.delete(key));
+    cardDetails.set(key, request);
+  }
+  let detail;
+  try {
+    detail = await cardDetails.get(key);
+  } catch (err) {
+    if (openEntry === entry) fix.loading.textContent = `Could not load this card's details: ${err.message}`;
+    return;
+  }
+  if (openEntry !== entry) return; // another card was opened meanwhile
+  fixCard = detail;
+  const languages = detail.languages?.length ? detail.languages
+    : [{ id: entry.language, label: entry.languageLabel }];
+  fix.language.replaceChildren(...languages.map((l) => h('option', { value: l.id },
+    l.name && l.name !== detail.name ? `${l.label} (${l.name})` : l.label)));
+  fix.language.value = languages.some((l) => l.id === entry.language) ? entry.language : languages[0].id;
+  fillFixPrintings(entry.printingId);
+  fix.qtyField.hidden = !!entry.grading || entry.quantity === 1;
+  fix.qty.max = String(entry.quantity);
+  fix.qty.value = String(entry.quantity);
+  fix.loading.hidden = true;
+  fix.fields.hidden = false;
+  updateFixSubmit();
+}
+
+fix.language.addEventListener('change', () => { fillFixPrintings(fix.printing.value); updateFixSubmit(); });
+fix.printing.addEventListener('change', updateFixSubmit);
+
+fix.form.addEventListener('click', (event) => {
+  const step = event.target.closest('[data-step]');
+  if (!step || !openEntry) return;
+  const next = (Number.parseInt(fix.qty.value, 10) || 0) + Number(step.dataset.step);
+  fix.qty.value = String(Math.max(1, Math.min(openEntry.quantity, next)));
+});
+
+fix.form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!openEntry || fix.submit.disabled) return;
+  showError(fix.error, null);
+  const quantity = openEntry.grading ? 1 : Number.parseInt(fix.qty.value, 10);
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > openEntry.quantity) {
+    showError(fix.error, new Error(`Choose between 1 and ${openEntry.quantity} copies.`));
+    return;
+  }
+  fix.submit.disabled = true;
+  try {
+    const result = await api(`/storage/${openEntry.storageId}/cards/${openEntry.id}/correct`, {
+      method: 'POST', body: { printingId: fix.printing.value, language: fix.language.value, quantity },
+    });
+    const changedIds = new Set([openEntry.id, result.targetEntry?.id]);
+    entries = entries.filter((e) => !changedIds.has(e.id))
+      .concat([result.entry, result.targetEntry].filter(Boolean));
+    renderHeader();
+    renderEntries();
+    const { printing, languageLabel } = result.targetEntry;
+    toast(`Changed ${pluralize(result.changed, 'copy', 'copies')} of ${result.targetEntry.name} to ${printing}, ${languageLabel}.`, 'success');
+    openCard(result.targetEntry); // show the corrected copies
+  } catch (err) {
+    showError(fix.error, err);
+    updateFixSubmit();
   }
 });
 

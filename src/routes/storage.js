@@ -426,6 +426,75 @@ router.patch('/:id/cards/:entryId', asyncHandler(async (req, res) => {
 }));
 
 /**
+ * Correct the printing (e.g. foil or reverse holo) and/or language of some or all copies of an entry.
+ * Body: { printingId, language, quantity? } (quantity defaults to all copies; a graded slab is always one).
+ * Ungraded copies merge into an entry here that already has that printing and language.
+ */
+router.post('/:id/cards/:entryId/correct', asyncHandler(async (req, res) => {
+  const storage = ownedStorage(req.user.id, req.params.id);
+  const entry = ownedEntry(storage.id, req.params.entryId);
+  const game = getGame(entry.game);
+  const quantity = entry.grading_company_id ? 1 : parseQuantity(req.body?.quantity ?? entry.quantity);
+  if (quantity > entry.quantity) {
+    throw new HttpError(400, `There ${entry.quantity === 1 ? 'is' : 'are'} only ${entry.quantity} here to change.`);
+  }
+
+  // Confirm the new details against the provider, as when adding a card.
+  const card = await game.getCard(entry.card_id);
+  if (!card) throw new HttpError(404, 'Card not found.');
+  const languageId = String(req.body?.language ?? '').trim() || entry.language;
+  const language = (card.languages ?? []).find((l) => l.id === languageId);
+  if (!language) throw new HttpError(400, 'This card was not printed in that language.');
+  const printingId = String(req.body?.printingId ?? '').trim() || entry.printing_id;
+  const printing = (language.printings ?? card.printings).find((p) => p.id === printingId);
+  if (!printing) throw new HttpError(400, `That printing does not exist for this card in ${language.label}.`);
+  if (printing.id === entry.printing_id && language.id === entry.language) {
+    throw new HttpError(400, 'Choose a different printing or language.');
+  }
+
+  const result = transaction(() => {
+    saveCard(game.id, card);
+    const setDetails = (id) => db.prepare(`UPDATE collection_entries
+      SET printing_id = ?, printing_label = ?, language = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(printing.id, printing.label, language.id, id);
+    if (entry.grading_company_id) {
+      setDetails(entry.id);
+      return { sourceId: null, targetId: entry.id };
+    }
+
+    const existing = db.prepare(`SELECT id, quantity FROM collection_entries
+      WHERE storage_id = ? AND game = ? AND card_id = ? AND printing_id = ? AND language = ? AND grading_company_id IS NULL`)
+      .get(storage.id, entry.game, entry.card_id, printing.id, language.id);
+    if (!existing && quantity === entry.quantity) {
+      setDetails(entry.id); // every copy changes and there is nothing to merge with: keep the entry
+      return { sourceId: null, targetId: entry.id };
+    }
+    let targetId;
+    if (existing) {
+      if (existing.quantity + quantity > MAX_QUANTITY) throw new HttpError(400, `Quantity cannot exceed ${MAX_QUANTITY}.`);
+      db.prepare(`UPDATE collection_entries SET quantity = quantity + ?, updated_at = datetime('now') WHERE id = ?`)
+        .run(quantity, existing.id);
+      targetId = existing.id;
+    } else {
+      targetId = db.prepare(`INSERT INTO collection_entries
+        (storage_id, game, card_id, printing_id, printing_label, language, quantity) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(storage.id, entry.game, entry.card_id, printing.id, printing.label, language.id, quantity).lastInsertRowid;
+    }
+    if (quantity >= entry.quantity) {
+      db.prepare('DELETE FROM collection_entries WHERE id = ?').run(entry.id);
+      return { sourceId: null, targetId };
+    }
+    db.prepare(`UPDATE collection_entries SET quantity = quantity - ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(quantity, entry.id);
+    return { sourceId: entry.id, targetId };
+  });
+
+  const pricing = await pricingFor(req.user);
+  const view = (id) => (id ? entryView(db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).get(id), pricing) : null);
+  res.json({ changed: quantity, entry: view(result.sourceId), targetEntry: view(result.targetId) });
+}));
+
+/**
  * Move some or all copies of an entry to another of the user's storage areas.
  * Ungraded copies merge into the destination's matching card + printing; a graded slab moves as-is.
  */
