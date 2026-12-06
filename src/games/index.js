@@ -7,7 +7,9 @@ import mtg from './mtg-scryfall.js';
  * Registry of supported card games. Each game is a provider module exposing:
  *
  *   id, name, source: { name, url }
- *   listSets()                         -> [{ id, name, group, logo, symbol, cardCount }]
+ *   listSets()                         -> [{ id, name, group, logo, symbol, cardCount, releaseDate }]
+ *                                         (releaseDate "YYYY-MM-DD" or null; sets with the same date keep the
+ *                                         list's order, newest first)
  *   searchCards({ query, setId, page, pageSize })
  *                                      -> { cards: [CardSummary], hasMore }
  *   getCard(cardId)                    -> CardDetail | null

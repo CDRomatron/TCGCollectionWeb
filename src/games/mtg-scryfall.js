@@ -135,6 +135,7 @@ function mapSet(set) {
     logo: null,
     symbol: set.icon_svg_uri ?? null,
     cardCount: set.card_count ?? null,
+    releaseDate: set.released_at ?? null,
     code: String(set.code).toUpperCase(),
     type: set.set_type,
   };

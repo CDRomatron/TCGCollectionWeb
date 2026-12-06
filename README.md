@@ -110,8 +110,13 @@ The database is written to `./data/`.
   language recorded, like cards added by hand. Condition, prices, misprint/altered/signed/proxy flags and dates are
   not stored. All-or-nothing: if a line cannot be read, or its set/number is a different card, nothing is imported
   and every problem is listed. Optionally replaces the storage area's current contents. Up to 5,000 lines / 1 MB.
+- **Sorting** – by **Release date** (oldest or newest set first, then collector number; the default), set name and
+  number, card name, quantity, recently changed or value; the choice is remembered in the browser. Release order:
+  Magic uses each set's release date from Scryfall; TCGdex lists no dates per set, so a Pokémon set is placed by
+  its series' release date and its position in the series (TCGdex lists sets in release order).
 - **Grouping** – a storage area and the full collection can be grouped by **Set**, **Card type** or **Colour**
-  (the choice is remembered in the browser; the sort applies within each group). Click a group's heading to
+  (the choice is remembered in the browser; the sort applies within each group, and set groups follow the release
+  order, or set names when sorting by set name). Click a group's heading to
   collapse or expand it, or use **Collapse all** / **Expand all**; collapsed groups are remembered per grouping
   in the browser. Set headings show completion, e.g. `55 / 120`: how many different cards of that set are on the
   page (any printing, language or grading counts once, the filter is ignored) out of the set's card count as the

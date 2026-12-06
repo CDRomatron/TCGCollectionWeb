@@ -85,29 +85,52 @@ function priceLine(entry) {
 const gradingKey = (e) => (e.grading ? `1 ${e.grading.company} ${e.grading.certNumber}` : '0');
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const withinSet = (a, b) => collator.compare(a.number, b.number)
+  || collator.compare(a.printing, b.printing) || gradingKey(a).localeCompare(gradingKey(b));
+// Sets in release order (see loadSetInfo); sets the game no longer lists go after the others, by name.
+const releaseRank = (setId) => setRanks?.get(setId) ?? Number.MAX_SAFE_INTEGER;
+const bySetRelease = (newestFirst) => (a, b) => {
+  const ra = releaseRank(a.setId);
+  const rb = releaseRank(b.setId);
+  const known = ra !== Number.MAX_SAFE_INTEGER && rb !== Number.MAX_SAFE_INTEGER;
+  return (known && newestFirst ? rb - ra : ra - rb) || collator.compare(a.setName, b.setName);
+};
 const sorters = {
-  set: (a, b) => collator.compare(a.setName, b.setName) || collator.compare(a.number, b.number)
-    || collator.compare(a.printing, b.printing) || gradingKey(a).localeCompare(gradingKey(b)),
-  name: (a, b) => collator.compare(a.name, b.name) || sorters.set(a, b),
+  released: (a, b) => bySetRelease(false)(a, b) || withinSet(a, b),
+  'released-desc': (a, b) => bySetRelease(true)(a, b) || withinSet(a, b),
+  set: (a, b) => collator.compare(a.setName, b.setName) || withinSet(a, b),
+  name: (a, b) => collator.compare(a.name, b.name) || sorters.released(a, b),
   qty: (a, b) => b.quantity - a.quantity || sorters.name(a, b),
   recent: (a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)),
   // Most valuable first (price × copies); cards without a price last.
   value: (a, b) => ((b.price?.amount ?? -1) * b.quantity) - ((a.price?.amount ?? -1) * a.quantity) || sorters.name(a, b),
-  storage: (a, b) => collator.compare(a.storageName, b.storageName) || sorters.set(a, b),
+  storage: (a, b) => collator.compare(a.storageName, b.storageName) || sorters.released(a, b),
 };
 
 // --- Grouping -----------------------------------------------------------------
 
 const GROUP_KEY = 'tcg.storageGroup';
+const SORT_KEY = 'tcg.storageSort';
 const NOT_KNOWN = 'Not known yet';
 els.group.value = localStorage.getItem(GROUP_KEY) ?? '';
 if (els.group.selectedIndex < 0) els.group.value = '';
+els.sort.value = localStorage.getItem(SORT_KEY) ?? 'released';
+if (els.sort.selectedIndex < 0) els.sort.value = 'released'; // e.g. "Storage area" outside the full collection
 
 /** Group name of an entry, and the order groups are shown in, for the selected grouping. */
 function grouping(mode) {
   const order = gameById(storage?.game ?? currentGame()?.id)?.groupings ?? {};
   if (mode === 'set') {
-    return { of: (e) => e.setName || NOT_KNOWN, compare: (a, b) => collator.compare(a, b) };
+    // Set groups follow the sort: by name when sorting by set name, else by release (newest first if chosen).
+    const sort = els.sort.value;
+    const rankOf = new Map(entries.map((e) => [e.setName || NOT_KNOWN, releaseRank(e.setId)]));
+    const byRelease = (a, b) => {
+      const ra = rankOf.get(a) ?? Number.MAX_SAFE_INTEGER;
+      const rb = rankOf.get(b) ?? Number.MAX_SAFE_INTEGER;
+      const known = ra !== Number.MAX_SAFE_INTEGER && rb !== Number.MAX_SAFE_INTEGER;
+      return (known && sort === 'released-desc' ? rb - ra : ra - rb) || collator.compare(a, b);
+    };
+    return { of: (e) => e.setName || NOT_KNOWN, compare: sort === 'set' ? (a, b) => collator.compare(a, b) : byRelease };
   }
   const field = mode === 'type' ? 'typeGroup' : 'colourGroup';
   const list = order[mode] ?? [];
@@ -129,19 +152,26 @@ function saveCollapsed(mode, set) {
   localStorage.setItem(collapsedKey(mode), JSON.stringify([...set]));
 }
 
-// Card counts of every set of the game, for "owned / in set" on set headings. Loaded when first needed.
+// The game's sets: card counts for "owned / in set" on set headings, and release order for sorting.
 let setCounts = null;
-let setCountsGame = null;
-async function loadSetCounts(game) {
-  if (setCountsGame === game) return;
-  setCountsGame = game;
+let setRanks = null; // setId -> position in release order (0 = oldest)
+let setInfoGame = null;
+async function loadSetInfo(game) {
+  if (setInfoGame === game) return;
+  setInfoGame = game;
   try {
     const { sets } = await api(`/games/${encodeURIComponent(game)}/sets`);
     setCounts = new Map(sets.filter((s) => s.cardCount).map((s) => [s.id, s.cardCount]));
+    // Oldest first by release date; sets with the same date (or none) by the game's list, which is newest first.
+    const ordered = sets.map((s, i) => ({ id: s.id, date: s.releaseDate ?? '', i }))
+      .sort((a, b) => (a.date ? 0 : 1) - (b.date ? 0 : 1) || a.date.localeCompare(b.date) || b.i - a.i);
+    setRanks = new Map(ordered.map((s, rank) => [s.id, rank]));
   } catch {
-    setCounts = new Map(); // completion is a nice-to-have; the groups still work without it
+    // Nice-to-haves: without them sets sort by name and headings show no completion.
+    setCounts = new Map();
+    setRanks = new Map();
   }
-  if (els.group.value === 'set') renderEntries();
+  renderEntries();
 }
 
 /** "55 / 120" for a set heading: different cards owned here (any printing or language) out of the set's size. */
@@ -327,12 +357,13 @@ function renderEntries() {
     return;
   }
 
+  loadSetInfo(storage?.game ?? currentGame()?.id);
   const term = els.filter.value.trim().toLowerCase();
   const visible = entries
     .filter((e) => !term || [e.name, e.localName, e.languageLabel, e.setName, e.number, e.printing, e.grading?.company, e.grading?.certNumber,
       isCollection ? e.storageName : '',
       e.grading ? 'graded' : ''].some((v) => String(v).toLowerCase().includes(term)))
-    .sort(sorters[els.sort.value] ?? sorters.set);
+    .sort(sorters[els.sort.value] ?? sorters.released);
 
   if (!visible.length) {
     els.entries.replaceChildren(h('p', { class: 'muted empty-inline' }, 'No cards match that filter.'));
@@ -345,7 +376,6 @@ function renderEntries() {
     els.entries.replaceChildren(...visible.map(entryTile));
     return;
   }
-  if (mode === 'set') loadSetCounts(storage?.game ?? currentGame()?.id);
   const { of, compare } = grouping(mode);
   const groups = new Map();
   for (const entry of visible) {
@@ -384,7 +414,10 @@ async function load() {
 }
 
 els.filter.addEventListener('input', renderEntries);
-els.sort.addEventListener('change', renderEntries);
+els.sort.addEventListener('change', () => {
+  localStorage.setItem(SORT_KEY, els.sort.value);
+  renderEntries();
+});
 els.collapseAll.addEventListener('click', () => setAllCollapsed(true));
 els.expandAll.addEventListener('click', () => setAllCollapsed(false));
 els.group.addEventListener('change', () => {

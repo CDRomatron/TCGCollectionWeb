@@ -24,11 +24,16 @@ const logoUrl = (assetBase) => (assetBase ? `${assetBase}.webp` : null);
 
 // --- Sets -------------------------------------------------------------------
 
-function mapSet(set, group) {
+/**
+ * `releaseDate`: TCGdex's set lists have no dates, so sets get their series' date (the series' first release) and
+ * are listed in release order within it; with the list's order, that sorts sets chronologically.
+ */
+function mapSet(set, group, releaseDate = null) {
   return {
     id: set.id,
     name: set.name,
     group: group ?? null,
+    releaseDate: set.releaseDate ?? releaseDate ?? null,
     logo: logoUrl(set.logo),
     symbol: logoUrl(set.symbol),
     cardCount: set.cardCount?.total ?? set.cardCount?.official ?? null,
@@ -392,7 +397,7 @@ export function createTcgdexGame({
       for (const set of [...(s.sets ?? [])].reverse()) {
         if (seen.has(set.id)) continue;
         seen.add(set.id);
-        result.push(mapSet(set, group(s.name)));
+        result.push(mapSet(set, group(s.name), s.releaseDate));
       }
     }
     // Anything not reachable through a series still gets listed.
