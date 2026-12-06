@@ -240,6 +240,9 @@ function detail(card) {
     category: typeLine,
     oracleText: oracle,
     setCode: String(card.set ?? '').toUpperCase(),
+    // When this printing came out, and whether it is a promo: the deck list shows a card's newest regular printing.
+    releasedAt: card.released_at ?? null,
+    promo: card.set_type === 'promo' || Boolean(card.promo),
     printings: printingsFor(card),
     ...groupsFor(card),
     prices: pricesFor(card),
@@ -512,6 +515,8 @@ const SECTION_HEADINGS = {
  *   MTGO:   "4 Lightning Bolt", with the sideboard after a blank line (or "SB: 2 Duress")
  * Set code and collector number are optional, since any printing of a card is legal.
  */
+const DECK_FINISH_MARKERS = { F: 'foil', E: 'etched' };
+
 function parseDeckList(text) {
   const lines = [];
   const problems = [];
@@ -541,8 +546,8 @@ function parseDeckList(text) {
     const sb = line.match(/^SB:\s*(.+)$/i);
     if (sb) { line = sb[1]; lineSection = 'sideboard'; }
 
-    // "<count> <name> [(<SET>) [<number>]] [*F*]"
-    const m = line.match(/^(\d+)x?\s+(.+?)(?:\s+\(([A-Za-z0-9]{2,6})\)(?:\s+([A-Za-z0-9★†-]+))?)?(?:\s+\*[A-Za-z]+\*)?$/u);
+    // "<count> <name> [(<SET>) [<number>]] [*F*]": *F* marks a foil copy, *E* an etched foil (Moxfield, MTGA tools).
+    const m = line.match(/^(\d+)x?\s+(.+?)(?:\s+\(([A-Za-z0-9]{2,6})\)(?:\s+([A-Za-z0-9★†-]+))?)?(?:\s+\*([A-Za-z]+)\*)?$/u);
     if (!m) {
       problems.push({ lineNo, text: raw.trim(), message: 'Not recognised. Expected "<count> <name>", optionally followed by "(SET) <number>".' });
       return;
@@ -556,6 +561,7 @@ function parseDeckList(text) {
     lines.push({
       lineNo, text: raw.trim(), count, name: m[2].trim(),
       setCode: m[3] ? m[3].toUpperCase() : '', number: m[4] ?? '', section: lineSection,
+      finish: DECK_FINISH_MARKERS[String(m[5] ?? '').toUpperCase()] ?? null,
     });
   });
   return { lines, problems };
@@ -1015,6 +1021,8 @@ export default {
     deckSizeRule: 'min',
     countedSections: ['commander', 'main'],
     sectionsFromList: true,
+    // A deck list line is a card name: copies of different printings are one line, shown as the newest printing.
+    mergeByName: true,
     sections: SECTIONS,
     matchHelp: 'Any printing of a card counts: cards only need the same name.',
     pasteHelp: 'Arena or MTGO format: optional headings such as Deck and Sideboard, then one card per line, e.g. 4 Lightning Bolt (M10) 146 or just 4 Lightning Bolt.',

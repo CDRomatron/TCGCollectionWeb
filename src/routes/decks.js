@@ -413,6 +413,36 @@ export function upsertLine(deck, card, rules, quantity, { add }) {
 
 const touch = (deckId) => db.prepare(`UPDATE decks SET updated_at = datetime('now') WHERE id = ?`).run(deckId);
 
+/**
+ * For games whose deck lines are card names (Magic: `deck.mergeByName`), combine lines for the same card in the
+ * same section into one, showing the newest printing (a regular printing before a promo of the same date; then
+ * the printing with the most copies). Lines for different printings of a card come from imports and adding cards.
+ */
+export function mergeLinesByName(game, deckId) {
+  if (!game.deck?.mergeByName) return;
+  const rows = db.prepare(`SELECT l.*, c.data_json FROM deck_cards l
+    JOIN cards c ON c.game = l.game AND c.card_id = l.card_id
+    WHERE l.deck_id = ? ORDER BY l.position, l.id`).all(deckId);
+  const groups = new Map();
+  for (const row of rows) {
+    const key = `${row.section}|${row.match_key}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const newestFirst = (a, b) => String(extras(b).releasedAt ?? '').localeCompare(String(extras(a).releasedAt ?? ''))
+    || Number(Boolean(extras(a).promo)) - Number(Boolean(extras(b).promo))
+    || b.quantity - a.quantity;
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const keep = [...group].sort(newestFirst)[0];
+    const quantity = Math.min(MAX_LINE_QUANTITY, group.reduce((sum, r) => sum + r.quantity, 0));
+    const position = Math.min(...group.map((r) => r.position));
+    for (const r of group) if (r.id !== keep.id) db.prepare('DELETE FROM deck_cards WHERE id = ?').run(r.id);
+    db.prepare(`UPDATE deck_cards SET quantity = ?, position = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(quantity, position, keep.id);
+  }
+}
+
 /** Run async work over items with limited concurrency (be polite to upstream APIs). */
 async function mapLimit(items, limit, fn) {
   const results = new Array(items.length);
@@ -515,6 +545,7 @@ router.post('/:id/cards', asyncHandler(async (req, res) => {
   transaction(() => {
     saveCard(game.id, card);
     upsertLine(deck, card, rules, quantity, { add: true });
+    mergeLinesByName(game, deck.id);
     touch(deck.id);
   });
   res.status(201).json(await deckDetail(deck, req.user));
@@ -563,6 +594,7 @@ router.post('/:id/cards/:lineId/move', asyncHandler(async (req, res) => {
     upsertLine(deck, { id: line.card_id }, {
       section, setCode: line.set_code, matchKey: line.match_key, limitKey: line.limit_key,
     }, quantity, { add: true });
+    mergeLinesByName(game, deck.id);
     touch(deck.id);
   });
   res.json(await deckDetail(deck, req.user));
@@ -578,9 +610,9 @@ router.delete('/:id/cards/:lineId', asyncHandler(async (req, res) => {
 
 /**
  * Import a pasted deck list. All-or-nothing: if any line has a problem, nothing changes.
- * `addToDeckBox: true` also records the imported cards as physical cards in the deck's storage area: for each
- * imported line, the copies the deck box does not hold yet (so importing again does not double them), as the
- * card's first printing in its default language.
+ * `addToDeckBox: true` also records the imported cards as physical cards in the deck's storage area, as the
+ * printings the lines name (set, number and *F* / *E* foil markers) in the card's default language: for each
+ * printing, the copies the deck box does not hold yet (so importing again does not double them).
  */
 router.post('/:id/import', asyncHandler(async (req, res) => {
   const deck = ownedDeck(req.user.id, req.params.id);
@@ -603,6 +635,7 @@ router.post('/:id/import', asyncHandler(async (req, res) => {
     ? await game.deck.resolveLines(lines) // batched lookups, where the provider supports them
     : await mapLimit(lines, 6, (line) => game.deck.resolveLine(line).catch(notFound));
   const incoming = new Map(); // "cardId|section" -> { card, rules, quantity }
+  const physical = new Map(); // "cardId|printingId" -> { card, printing, quantity }: the copies the list stands for
   lines.forEach((line, i) => {
     const card = resolved[i];
     if (!card) {
@@ -615,6 +648,20 @@ router.post('/:id/import', asyncHandler(async (req, res) => {
       });
       return;
     }
+    // The physical copies the line stands for: its printing (e.g. *F* = foil), else the regular one.
+    const printings = card.printings?.length ? card.printings : [{ id: 'default', label: 'Default' }];
+    const printing = line.finish
+      ? printings.find((p) => p.id === `f:${line.finish}`)
+      : printings.find((p) => p.id === 'f:nonfoil') ?? printings[0];
+    if (!printing) {
+      problems.push({ lineNo: line.lineNo, text: line.text, message: `${card.name} (${card.setCode || card.setId}) ${card.number} was not printed in ${line.finish === 'etched' ? 'etched foil' : line.finish}.` });
+      return;
+    }
+    const copiesKey = `${card.id}|${printing.id}`;
+    const copies = physical.get(copiesKey) ?? { card, printing, quantity: 0 };
+    copies.quantity += line.count;
+    physical.set(copiesKey, copies);
+
     const rules = game.deck.describeCard(card, { section: line.section });
     const key = `${card.id}|${rules.section}`;
     const item = incoming.get(key) ?? { card, rules, quantity: 0 };
@@ -643,17 +690,18 @@ router.post('/:id/import', asyncHandler(async (req, res) => {
       saveCard(game.id, card);
       upsertLine(deck, card, rules, quantity, { add: true });
     }
+    mergeLinesByName(game, deck.id);
     touch(deck.id);
     if (!addToDeckBox) return 0;
 
-    // Fill the deck box with what the imported lines still lack.
-    const cards = new Map([...incoming.values()].map(({ card }) => [card.id, card]));
+    // Fill the deck box with the exact printings the list names (set, number and foil), adding only the copies
+    // of each printing the deck box does not hold yet, so importing again does not double them.
+    const held = db.prepare(`SELECT COALESCE(SUM(quantity), 0) AS n FROM collection_entries
+      WHERE storage_id = ? AND game = ? AND card_id = ? AND printing_id = ? AND grading_company_id IS NULL`);
     let added = 0;
-    for (const line of withDeckBoxCounts(game, deck, loadLines(deck.id))) {
-      const card = cards.get(line.card_id);
-      const short = line.quantity - line.in_deck_box;
-      if (!card || short <= 0) continue;
-      const printing = card.printings?.[0] ?? { id: 'default', label: 'Default' };
+    for (const { card, printing, quantity } of physical.values()) {
+      const short = quantity - held.get(deck.storage_id, game.id, card.id, printing.id).n;
+      if (short <= 0) continue;
       addCopies(deck.storage_id, game.id, card.id, printing, card.defaultLanguage ?? 'en', short);
       added += short;
     }

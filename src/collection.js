@@ -173,6 +173,8 @@ export function saveCard(gameId, card) {
         energyType: card.energyType,
         hasEffect: card.hasEffect,
         setCode: card.setCode,
+        releasedAt: card.releasedAt ?? undefined,
+        promo: card.promo || undefined,
         // Card type and colour groups for the storage page; groupsVersion marks them as computed.
         typeGroup: card.typeGroup ?? null,
         colourGroup: card.colourGroup ?? null,

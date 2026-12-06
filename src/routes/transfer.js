@@ -8,7 +8,7 @@ import { validateCertNumber } from '../grading.js';
 import { MAX_QUANTITY, addCopies, saveCard } from '../collection.js';
 import { detectDelimiter, splitCsv, toCsv } from '../csv.js';
 import { requestedGame, STORAGE_KINDS } from './storage.js';
-import { upsertLine } from './decks.js';
+import { mergeLinesByName, upsertLine } from './decks.js';
 
 /**
  * Export a user's whole collection of one game as CSV, and import such a file (e.g. on another server).
@@ -317,7 +317,10 @@ function saveImport(userId, game, rows, cards) {
     }
     const touched = [...areas.values()];
     for (const a of touched) db.prepare(`UPDATE storage_areas SET updated_at = datetime('now') WHERE id = ?`).run(a.id);
-    for (const a of touched.filter((x) => x.deckId)) db.prepare(`UPDATE decks SET updated_at = datetime('now') WHERE id = ?`).run(a.deckId);
+    for (const a of touched.filter((x) => x.deckId)) {
+      mergeLinesByName(game, a.deckId);
+      db.prepare(`UPDATE decks SET updated_at = datetime('now') WHERE id = ?`).run(a.deckId);
+    }
     return result;
   });
 }

@@ -70,14 +70,18 @@ The database is written to `./data/`.
   unlimited). **Build deck from collection** previews, then moves, matching ungraded cards from non-deck storage areas
   into the deck's storage area: a Pokémon line needs the same name *and set*; Trainer and Energy lines only need the
   same name. A deck can only be deleted once its storage area is empty. When pasting a list, **Also add these
-  cards to the deck's storage area** records the imported cards as physical cards in the deck box: only the copies
-  it does not hold yet (so importing again does not double them), as each card's first printing in its default
-  language.
+  cards to the deck's storage area** records the imported cards as physical cards in the deck box, as the exact
+  printings the lines name (set and number; for Magic also `*F*` foil and `*E*` etched foil, otherwise non-foil) in
+  each card's default language: for each printing only the copies the deck box does not hold yet (so importing
+  again does not double them).
 - **Magic decks** – paste Arena (`Deck` / `Sideboard` headings, `4 Lightning Bolt (M10) 146`) or MTGO format
   (`4 Lightning Bolt`, sideboard after a blank line or `SB:`). Constructed rules: at least 60 main-deck cards and at
   most 4 of a name across main deck and sideboard. Basic lands and "any number" cards (Relentless Rats, …) are
   unlimited, and cards with their own limit (Seven Dwarves) use it. Any printing counts, so Build deck only needs the
-  same name. On the deck page the main deck is shown by card type: Commander, Planeswalkers, Creatures, Instants,
+  same name, and the deck list has one line per card name (per section): `2 Nova Hellkite (EOE) 148`,
+  `1 Nova Hellkite (EOE) 148 *F*` and `1 Nova Hellkite (PEOE) 148p` become `4 Nova Hellkite`, shown as the newest
+  printing (a regular printing before a promo released the same day). Lines from before this are combined the
+  next time the deck list changes. On the deck page the main deck is shown by card type: Commander, Planeswalkers, Creatures, Instants,
   Sorceries, Artifacts, Enchantments, Battles, Lands (then Other), Sideboard; empty groups are hidden. When the
   deck's format needs a commander and none is set, cards that can lead it (legendary creatures, or cards that say
   they can be your commander; planeswalkers in Oathbreaker and Brawl) get a **Make commander** button, which moves
