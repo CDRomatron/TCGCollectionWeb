@@ -206,6 +206,11 @@ const migrations = [
   `
   ALTER TABLE decks ADD COLUMN format TEXT;
   `,
+
+  // 7: Per-user preferences as JSON, e.g. price settings: { currency: "GBP", priceSources: { pokemon: "cardmarket" } }.
+  `
+  ALTER TABLE users ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}';
+  `,
 ];
 
 function migrate() {

@@ -1,5 +1,5 @@
 import {
-  api, h, initPage, showError, toast, wireDialog, syncGame, gameById,
+  api, h, initPage, showError, toast, wireDialog, syncGame, gameById, formatMoney, priceNote,
 } from '../common.js';
 
 // This page adds physical cards to a storage area (/storage/:id/add), or cards to a
@@ -205,9 +205,13 @@ function renderLanguage() {
   const previous = selectedPrinting();
   const printings = language?.printings ?? currentCard.printings;
   const keep = printings.some((p) => p.id === previous) ? previous : printings[0]?.id;
-  add.printings.replaceChildren(...printings.map((p) => h('label', { class: 'choice' },
-    h('input', { type: 'radio', name: 'printing', value: p.id, checked: p.id === keep, onchange: updateHave }),
-    h('span', {}, p.label))));
+  add.printings.replaceChildren(...printings.map((p) => {
+    const price = currentPrices?.[p.id];
+    return h('label', { class: 'choice' },
+      h('input', { type: 'radio', name: 'printing', value: p.id, checked: p.id === keep, onchange: updateHave }),
+      h('span', {}, p.label),
+      price ? h('span', { class: 'choice-price', title: priceNote(price) }, formatMoney(price.amount, price.currency)) : null);
+  }));
   updateHave();
 }
 
@@ -225,8 +229,11 @@ add.graded.addEventListener('change', () => {
   if (add.graded.checked) (add.company.value ? add.cert : add.company).focus();
 });
 
+let currentPrices = {}; // printing id -> price in the user's currency (or null)
+
 async function openCard(summary) {
   currentCard = null;
+  currentPrices = {};
   add.title.textContent = summary.name;
   add.meta.textContent = `${summary.setName} · #${summary.number}`;
   add.image.src = summary.image ?? '';
@@ -242,8 +249,9 @@ async function openCard(summary) {
   dialog.showModal();
 
   try {
-    const { card } = await api(`/games/${encodeURIComponent(search.game)}/cards/${encodeURIComponent(summary.id)}`);
+    const { card, priceByPrinting } = await api(`/games/${encodeURIComponent(search.game)}/cards/${encodeURIComponent(summary.id)}`);
     currentCard = card;
+    currentPrices = priceByPrinting ?? {};
     if (card.imageLarge) add.image.src = card.imageLarge;
     add.meta.textContent = [card.setName, `#${card.number}`, card.rarity].filter(Boolean).join(' · ');
     // Languages the card was printed in, per the data provider; English first when it exists.

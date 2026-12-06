@@ -240,7 +240,70 @@ function detail(card) {
     setCode: String(card.set ?? '').toUpperCase(),
     printings: printingsFor(card),
     ...groupsFor(card),
+    prices: pricesFor(card),
   };
+}
+
+// --- Prices -------------------------------------------------------------------------
+
+// Scryfall passes on daily prices from TCGplayer (USD) and Cardmarket (EUR) for each printing's finishes.
+// (Cardhoarder's MTGO ticket prices are for online cards, so they are left out.)
+const PRICE_SOURCES = [
+  { id: 'tcgplayer', label: 'TCGplayer', currency: 'USD', detail: 'market price' },
+  { id: 'cardmarket', label: 'Cardmarket', currency: 'EUR', detail: 'trend price' },
+];
+const PRICE_FIELDS = {
+  tcgplayer: { 'f:nonfoil': 'usd', 'f:foil': 'usd_foil', 'f:etched': 'usd_etched' },
+  cardmarket: { 'f:nonfoil': 'eur', 'f:foil': 'eur_foil', 'f:etched': 'eur_etched' },
+};
+
+/** { [sourceId]: { currency, updated, amounts: { [printingId]: number } } } for one card. */
+function pricesFor(card) {
+  const updated = new Date().toISOString(); // Scryfall updates prices once a day and does not date them
+  const out = {};
+  for (const source of PRICE_SOURCES) {
+    const amounts = {};
+    for (const [printingId, field] of Object.entries(PRICE_FIELDS[source.id])) {
+      const value = Number.parseFloat(card.prices?.[field]);
+      if (Number.isFinite(value) && value > 0) amounts[printingId] = value;
+    }
+    out[source.id] = { currency: source.currency, updated, amounts };
+  }
+  return out;
+}
+
+/**
+ * Prices of the cheapest paper printing of each name (deck lines count any printing), per source and finish.
+ * One search per name, sorted by price. Returns Map(name -> prices, or null when no printing has a price).
+ */
+async function cheapestByName(names) {
+  const found = new Map();
+  for (const name of names) {
+    const result = await scryfall('/cards/search', {
+      q: `!"${name.replace(/"/g, '')}" game:paper unique:prints`, order: 'usd', dir: 'asc',
+    }).catch((err) => {
+      if (err?.status === 404) return null; // no printing matches
+      throw err;
+    });
+    const out = {};
+    for (const source of PRICE_SOURCES) out[source.id] = { currency: source.currency, updated: new Date().toISOString(), amounts: {} };
+    for (const card of result?.data ?? []) {
+      for (const [sourceId, entry] of Object.entries(pricesFor(card))) {
+        for (const [printingId, amount] of Object.entries(entry.amounts)) {
+          const current = out[sourceId].amounts[printingId];
+          if (current === undefined || amount < current) out[sourceId].amounts[printingId] = amount;
+        }
+      }
+    }
+    found.set(name, Object.values(out).some((e) => Object.keys(e.amounts).length) ? out : null);
+  }
+  return found;
+}
+
+/** Current prices of several stored cards (batched through /cards/collection). Returns Map(cardId -> prices). */
+async function describePrices(cardIds) {
+  const found = await lookupCollection(cardIds.filter((id) => UUID.test(id)).map((id) => ({ id })));
+  return new Map([...found.values()].map((card) => [card.id, pricesFor(card)]));
 }
 
 // Groups offered on the storage page. A card is filed under the first type on its front face that is in this list.
@@ -937,6 +1000,8 @@ export default {
   languageLabel,
   groupings: { type: TYPE_GROUPS, colour: COLOUR_GROUPS },
   describeGroups,
+  priceSources: PRICE_SOURCES,
+  describePrices,
   collection: {
     help: 'A ManaBox CSV export, or a text list with one card per line: <count> <name> (SET) <number>, with *F* after foils and *E* after etched foils. The set and number (or ManaBox\'s Scryfall ID) pick the exact printing.',
     example: '2 Elixir (FIN) 256\n1 Candlegrove Witch (MID) 8\n1 Clammy Prowler (DSK) 45 *F*',
@@ -965,6 +1030,7 @@ export default {
     deckFacts,
     formatChecks,
     typeSections: TYPE_SECTIONS,
+    cheapestByName, // deck value: lines match any printing, so a printing without a price uses the cheapest one
     commanderSection: 'commander',
     canLead,
     needsCommander,

@@ -11,7 +11,7 @@ import catalogRoutes from './routes/catalog.js';
 import deckRoutes from './routes/decks.js';
 import { listCompanies } from './grading.js';
 import { imageHosts } from './games/index.js';
-import { backfillGroups } from './collection.js';
+import { backfillGroups, refreshPrices } from './collection.js';
 
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -117,5 +117,9 @@ app.use((err, req, res, _next) => {
 
 app.listen(config.port, () => {
   console.log(`TCG Collection listening on http://localhost:${config.port}`);
-  backfillGroups().catch((err) => console.warn(`Card groups: ${err.message}`));
+  // Background upkeep of stored cards: groups once, prices at start-up and then every 6 hours (each card at most
+  // once a day). One after the other, so they do not compete for the providers' rate limits.
+  const upkeepPrices = () => refreshPrices().catch((err) => console.warn(`Card prices: ${err.message}`));
+  backfillGroups().catch((err) => console.warn(`Card groups: ${err.message}`)).finally(upkeepPrices);
+  setInterval(upkeepPrices, 6 * 3600_000).unref();
 });

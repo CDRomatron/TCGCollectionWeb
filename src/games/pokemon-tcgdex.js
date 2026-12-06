@@ -170,6 +170,71 @@ function printingsFor(card) {
   return printings;
 }
 
+// --- Prices ---------------------------------------------------------------------
+
+// TCGdex passes on daily prices from TCGplayer (USD, per variant) and Cardmarket (EUR; its "-holo" fields are the
+// reverse holo price). Variants with their own prices (variants_detailed[].pricing) use those.
+const PRICE_SOURCES = [
+  { id: 'tcgplayer', label: 'TCGplayer', currency: 'USD', detail: 'market price' },
+  { id: 'cardmarket', label: 'Cardmarket', currency: 'EUR', detail: 'trend price' },
+];
+const TCGPLAYER_KEYS = {
+  firstEdition: ['1st-edition-holofoil', '1st-edition-normal', '1st-edition'],
+  reverse: ['reverse-holofoil'],
+  holo: ['holofoil', 'unlimited-holofoil'],
+  normal: ['normal', 'unlimited-normal', 'unlimited'],
+};
+const money = (value) => (Number.isFinite(value) && value > 0 ? Math.round(value * 100) / 100 : null);
+
+function tcgplayerAmount(tp, type, firstEdition) {
+  if (!tp) return null;
+  const keys = firstEdition ? TCGPLAYER_KEYS.firstEdition : TCGPLAYER_KEYS[type] ?? TCGPLAYER_KEYS.normal;
+  for (const key of keys) {
+    const value = money(tp[key]?.marketPrice ?? tp[key]?.midPrice);
+    if (value) return value;
+  }
+  // A card sold in only one form (e.g. an old holo rare listed under another name): use that, except for
+  // reverse holos, which are always listed separately.
+  const forms = Object.entries(tp).filter(([, v]) => v && typeof v === 'object');
+  return type !== 'reverse' && forms.length === 1 ? money(forms[0][1].marketPrice ?? forms[0][1].midPrice) : null;
+}
+
+function cardmarketAmount(cm, type) {
+  if (!cm) return null;
+  return type === 'reverse' ? money(cm['trend-holo'] ?? cm['avg30-holo']) : money(cm.trend ?? cm.avg30 ?? cm.avg);
+}
+
+/** { [sourceId]: { currency, updated, amounts: { [printingId]: number } } } for one raw TCGdex card. */
+function pricesFor(card) {
+  const variants = new Map((card.variants_detailed ?? []).map((v) => [v.variantId ? `v:${v.variantId}` : `t:${v.type}`, v]));
+  const out = Object.fromEntries(PRICE_SOURCES.map((s) => [s.id, {
+    currency: s.currency, updated: card.pricing?.[s.id]?.updated ?? null, amounts: {},
+  }]));
+  for (const printing of printingsFor(card)) {
+    const variant = variants.get(printing.id);
+    const type = variant?.type ?? printing.id.slice(2);
+    const firstEdition = variant ? (variant.stamp ?? []).includes('1st-edition') : type === 'firstEdition';
+    const pricing = variant?.pricing ?? card.pricing; // a variant with its own pricing never borrows the card's
+    const tp = tcgplayerAmount(pricing?.tcgplayer, type, firstEdition);
+    const cm = cardmarketAmount(pricing?.cardmarket, type);
+    if (tp) out.tcgplayer.amounts[printing.id] = tp;
+    if (cm) out.cardmarket.amounts[printing.id] = cm;
+    for (const s of PRICE_SOURCES) out[s.id].updated ??= pricing?.[s.id]?.updated ?? null;
+  }
+  return out;
+}
+
+/** Current prices of several stored cards. Returns Map(cardId -> prices). */
+async function describePrices(cardIds) {
+  const found = new Map();
+  await Promise.all(cardIds.map(async (id) => {
+    const url = `${base()}/cards/${encodeURIComponent(id)}`;
+    const card = await cache.get(`card:${url}`, DAY, () => fetchJson(url)).catch(() => null);
+    if (card) found.set(id, pricesFor(card));
+  }));
+  return found;
+}
+
 // --- Languages -----------------------------------------------------------------
 
 // Every language TCGdex has data for, in the order they are offered.
@@ -236,6 +301,7 @@ async function getCard(cardId) {
     setCode: setDetail?.abbreviation?.official ?? '',
     printings: printingsFor(card),
     ...groupsFor(card),
+    prices: pricesFor(card),
     languages,
     defaultLanguage: languages.some((l) => l.id === 'en') ? 'en' : languages[0]?.id ?? config.tcgdexLanguage,
   };
@@ -518,6 +584,9 @@ export default {
   languageLabel,
   groupings: { type: TYPE_GROUPS, colour: COLOUR_GROUPS },
   describeGroups,
+  priceSources: PRICE_SOURCES,
+  describePrices,
+  refreshBatchSize: 20, // one TCGdex request per card, so smaller background batches than Magic's 75
   collection: {
     help: 'One card per line: <count> <name> <set code> <number>, e.g. 4 Slowpoke SCR 57. Cards are added as their first printing (usually Normal).',
     example: '4 Slowpoke SCR 57\n2 Ultra Ball MEG 131',

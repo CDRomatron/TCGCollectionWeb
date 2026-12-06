@@ -1,5 +1,5 @@
 import {
-  api, h, initPage, showError, wireDialog, fillKindSelect, pluralize, STORAGE_KIND_LABELS, currentGame,
+  api, h, initPage, showError, wireDialog, fillKindSelect, pluralize, STORAGE_KIND_LABELS, currentGame, formatAmounts,
 } from '../common.js';
 
 const list = document.getElementById('storage-list');
@@ -126,6 +126,9 @@ function deckTile(d) {
       h('strong', {}, pluralize(d.totalCards, 'card')),
       h('span', { class: 'muted' }, ` in list · ${d.inDeckBox.toLocaleString()} in deck box`),
     ),
+    formatAmounts(d.value?.total) ? h('p', { class: 'storage-tile-stats' },
+      h('span', { class: 'muted' }, 'Value '), h('strong', {}, formatAmounts(d.value.total)),
+      formatAmounts(d.value.missing) ? h('span', { class: 'muted' }, ` · ${formatAmounts(d.value.missing)} to get`) : null) : null,
     h('div', {
       class: 'progress', role: 'progressbar', 'aria-label': 'Cards in deck box',
       'aria-valuemin': '0', 'aria-valuemax': String(d.totalCards), 'aria-valuenow': String(d.inDeckBox),

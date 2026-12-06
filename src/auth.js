@@ -3,6 +3,7 @@ import db from './db.js';
 import config from './config.js';
 import { HttpError } from './errors.js';
 import { defaultGameId, isGameId } from './games/index.js';
+import { priceSettings } from './prices.js';
 
 export const SESSION_COOKIE = 'tcg_sid';
 
@@ -112,7 +113,7 @@ export function loadUser(req, _res, next) {
   req.sessionToken = readCookie(req, SESSION_COOKIE);
   if (req.sessionToken) {
     const row = db.prepare(`
-      SELECT u.id, u.username, u.is_admin, u.current_game, s.expires_at
+      SELECT u.id, u.username, u.is_admin, u.current_game, u.preferences, s.expires_at
       FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?`).get(sha256(req.sessionToken));
     if (row && new Date(row.expires_at) > new Date()) {
@@ -122,6 +123,8 @@ export function loadUser(req, _res, next) {
         isAdmin: !!row.is_admin,
         // The game the user is looking at; storage areas, decks and the collection are per game.
         game: isGameId(row.current_game) ? row.current_game : defaultGameId,
+        // Price currency and source per game.
+        prices: priceSettings(row.preferences),
       };
     }
   }

@@ -16,6 +16,22 @@
       </div>
     </div>
     <section class="panel">
+      <h2>Prices</h2>
+      <p class="muted small">Card values use daily marketplace prices from each game's card database, converted
+        with the European Central Bank's exchange rates.</p>
+      <form id="price-form" class="form" novalidate>
+        <label class="field">
+          <span class="field-label">Currency</span>
+          <select name="currency" class="input" id="currency"></select>
+        </label>
+        <div id="price-sources"></div>
+        <p class="muted small" id="rates-note"></p>
+        <p class="form-error" id="price-error" role="alert" hidden></p>
+        <div><button class="btn btn-primary" type="submit">Save price settings</button></div>
+      </form>
+    </section>
+
+    <section class="panel">
       <h2>Change password</h2>
       <form id="password-form" class="form" novalidate>
         <label class="field">

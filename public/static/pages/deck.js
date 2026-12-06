@@ -1,11 +1,13 @@
 import {
-  api, h, initPage, showError, toast, wireDialog, confirmDialog, pluralize, syncGame,
+  api, h, initPage, showError, toast, wireDialog, confirmDialog, pluralize, syncGame, formatMoney, formatAmounts,
+  priceNote,
 } from '../common.js';
 
 const deckId = location.pathname.split('/')[2];
 const els = {
   name: document.getElementById('deck-name'),
   stats: document.getElementById('deck-stats'),
+  value: document.getElementById('deck-value'),
   progress: document.getElementById('deck-progress'),
   progressBar: document.getElementById('deck-progress-bar'),
   box: document.getElementById('deck-box'),
@@ -43,6 +45,7 @@ function render() {
   els.stats.textContent = `${pluralize(deck.totalCards, 'card')} in list · ${deck.inDeckBox.toLocaleString()} in the deck box`
     + (deck.totalCards ? ` (${pct}%)` : '');
   els.progressBar.style.width = `${pct}%`;
+  renderValue();
   els.progress.setAttribute('aria-valuemax', String(deck.totalCards));
   els.progress.setAttribute('aria-valuenow', String(deck.inDeckBox));
   els.progress.classList.toggle('progress-complete', deck.totalCards > 0 && deck.inDeckBox >= deck.totalCards);
@@ -99,6 +102,24 @@ function render() {
       h('ul', { class: 'deck-lines' }, rows.map(lineRow)),
     );
   }).filter(Boolean));
+}
+
+// --- Value ------------------------------------------------------------------------
+
+/** "Value £123.45 · Still to get: £20.10", priced at each card's cheapest printing. */
+function renderValue() {
+  const value = deck.value;
+  const total = formatAmounts(value?.total);
+  els.value.hidden = !total;
+  if (!total) return;
+  const missing = formatAmounts(value.missing);
+  els.value.replaceChildren(
+    h('span', {}, 'Value ', h('strong', {}, total)),
+    missing ? h('span', {}, ' · Still to get: ', h('strong', {}, missing),
+      h('span', { class: 'muted' }, ' (cards not in the deck box yet)')) : h('span', { class: 'muted' }, ' · every card is in the deck box'),
+    value.unpricedCards ? h('span', { class: 'muted' }, ` · ${pluralize(value.unpricedCards, 'card')} without a price`) : '',
+  );
+  els.value.title = 'Each card is priced at its cheapest printing.';
 }
 
 // --- Format & legality ------------------------------------------------------------
@@ -193,6 +214,8 @@ function lineRow(line) {
         onclick: () => makeCommander(line),
       }, `Make commander`) : null,
     ),
+    h('span', { class: `deck-line-price${line.price?.fallback ? ' card-price-fallback' : ''}`, title: line.price ? `${priceNote(line.price)}; ${line.price.anyPrinting ? 'cheapest printing of this name' : 'cheapest finish of this printing'}` : 'No price known' },
+      line.price ? formatMoney(line.price.amount * line.quantity, line.price.currency) : '–'),
     h('span', { class: `status-pill status-${status}`, title: 'Copies physically in the deck box' },
       `${line.inDeckBox}/${line.quantity} in box`),
     h('div', { class: 'qty-row qty-row-inline' },

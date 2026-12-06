@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { asyncHandler, HttpError } from '../errors.js';
 import { requireUser } from '../auth.js';
 import { listGames, getGame } from '../games/index.js';
+import { pricingFor } from '../prices.js';
 
 /** Read-only card data, proxied (and cached) from each game's data provider. */
 const router = Router();
@@ -29,7 +30,10 @@ router.get('/:game/cards/:cardId', asyncHandler(async (req, res) => {
   const game = getGame(req.params.game);
   const card = await game.getCard(req.params.cardId);
   if (!card) throw new HttpError(404, 'Card not found.');
-  res.json({ card });
+  // Each printing's price in the user's currency, from their chosen source (or another one that has it).
+  const pricing = await pricingFor(req.user);
+  const priceByPrinting = Object.fromEntries(card.printings.map((p) => [p.id, pricing.priceOf(game.id, card, p.id)]));
+  res.json({ card, priceByPrinting });
 }));
 
 export default router;

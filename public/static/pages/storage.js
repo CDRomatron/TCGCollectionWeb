@@ -1,6 +1,6 @@
 import {
   api, h, initPage, showError, toast, wireDialog, fillKindSelect, confirmDialog, pluralize,
-  STORAGE_KIND_LABELS, currentGame, gameById, syncGame,
+  STORAGE_KIND_LABELS, currentGame, gameById, syncGame, formatMoney, totalValue, priceNote,
 } from '../common.js';
 
 // The same page shows one storage area (/storage/:id) or the whole collection (/collection).
@@ -45,7 +45,7 @@ function renderHeader() {
     els.desc.hidden = false;
     const total = entries.reduce((sum, e) => sum + e.quantity, 0);
     const areas = new Set(entries.map((e) => e.storageId)).size;
-    els.stats.textContent = `${pluralize(total, 'card')} in ${pluralize(areas, 'storage area')}`;
+    els.stats.textContent = `${pluralize(total, 'card')} in ${pluralize(areas, 'storage area')}${valueSuffix(entries)}`;
     return;
   }
   document.title = `${storage.name} · TCG Collection`;
@@ -63,7 +63,22 @@ function renderHeader() {
       h('a', { href: `/decks/${storage.deckId}` }, 'Open the deck list →'));
   }
   const total = entries.reduce((sum, e) => sum + e.quantity, 0);
-  els.stats.textContent = `${pluralize(total, 'card')} · ${entries.length.toLocaleString()} unique`;
+  els.stats.textContent = `${pluralize(total, 'card')} · ${entries.length.toLocaleString()} unique${valueSuffix(entries)}`;
+}
+
+/** " · Value £123.45" (nothing when no card has a price yet). */
+function valueSuffix(list) {
+  const value = totalValue(list);
+  return value ? ` · Value ${value}` : '';
+}
+
+/** Price line on a tile: "£1.23", or "£1.23 each · £3.69" for several copies. */
+function priceLine(entry) {
+  const p = entry.price;
+  if (!p) return h('p', { class: 'card-price card-price-none' }, 'No price');
+  const each = formatMoney(p.amount, p.currency);
+  const text = entry.quantity > 1 ? `${each} each · ${formatMoney(p.amount * entry.quantity, p.currency)}` : each;
+  return h('p', { class: `card-price${p.fallback ? ' card-price-fallback' : ''}`, title: priceNote(p) }, text);
 }
 
 // Ungraded copies first, then slabs by company and cert number.
@@ -76,6 +91,8 @@ const sorters = {
   name: (a, b) => collator.compare(a.name, b.name) || sorters.set(a, b),
   qty: (a, b) => b.quantity - a.quantity || sorters.name(a, b),
   recent: (a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)),
+  // Most valuable first (price × copies); cards without a price last.
+  value: (a, b) => ((b.price?.amount ?? -1) * b.quantity) - ((a.price?.amount ?? -1) * a.quantity) || sorters.name(a, b),
   storage: (a, b) => collator.compare(a.storageName, b.storageName) || sorters.set(a, b),
 };
 
@@ -160,7 +177,7 @@ function groupBlock(mode, name, items, collapsed) {
   h('span', { class: 'grid-group-chevron', 'aria-hidden': 'true' }),
   h('span', { class: 'grid-group-name' }, name),
   mode === 'set' ? setCompletion(items) : null,
-  h('span', { class: 'muted grid-group-count' }, `${pluralize(total, 'card')} · ${items.length.toLocaleString()} unique`));
+  h('span', { class: 'muted grid-group-count' }, `${pluralize(total, 'card')} · ${items.length.toLocaleString()} unique${valueSuffix(items)}`));
   return [h('h2', { class: 'grid-group' }, toggle), body];
 }
 
@@ -274,6 +291,7 @@ function entryTile(entry) {
       h('h3', { class: 'card-name' }, entry.name),
       h('p', { class: 'card-meta' }, `${entry.setName} · #${entry.number}`),
       h('p', { class: 'card-printing' }, `${entry.printing} · ${entry.languageLabel}`),
+      priceLine(entry),
       locationLine(entry),
       h('div', { class: 'qty-row' },
         h('button', {
@@ -440,6 +458,20 @@ let openEntry = null;
 
 const summaryRow = (label, ...value) => [h('dt', {}, label), h('dd', {}, ...value)];
 
+/** Every marketplace's price for the card's printing; the one shown on the tile first and marked. */
+function priceDetails(entry) {
+  if (!entry.prices?.length) return h('span', { class: 'muted' }, 'No price known for this printing');
+  const shown = entry.price?.source;
+  const list = [...entry.prices].sort((a, b) => Number(b.source === shown) - Number(a.source === shown));
+  return h('ul', { class: 'price-list' }, list.map((p) => h('li', {},
+    h('strong', {}, formatMoney(p.amount, p.currency)),
+    ` ${p.sourceLabel} ${p.detail}`,
+    p.original.currency !== p.currency ? h('span', { class: 'muted' }, ` (${formatMoney(p.original.amount, p.original.currency)})`) : null,
+    entry.quantity > 1 && p.source === shown ? h('span', { class: 'muted' }, ` · ${formatMoney(p.amount * entry.quantity, p.currency)} for ${entry.quantity}`) : null,
+    p.source === shown && entry.price.fallback ? h('span', { class: 'muted' }, ' · your chosen source has no price for this') : null,
+  )), h('li', { class: 'muted small' }, `Updated ${list[0].updated ? new Date(list[0].updated).toLocaleDateString() : 'recently'}. Market prices are for ungraded cards and do not account for language or condition.`));
+}
+
 function openCard(entry) {
   openEntry = entry;
   card.title.textContent = entry.name;
@@ -455,6 +487,7 @@ function openCard(entry) {
     ...summaryRow(isCollection ? 'Copies there' : 'In this storage area',
       entry.grading ? '1 graded slab' : pluralize(entry.quantity, 'copy', 'copies')),
     ...(entry.grading ? summaryRow('Grading', gradingLine(entry.grading)) : []),
+    ...(entry.grading ? [] : summaryRow('Price', priceDetails(entry))),
   );
 
   const others = allStorage.filter((s) => s.id !== entry.storageId);

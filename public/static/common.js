@@ -172,6 +172,43 @@ export function pluralize(count, word, plural = `${word}s`) {
   return `${count.toLocaleString()} ${count === 1 ? word : plural}`;
 }
 
+const moneyFormats = new Map();
+/** "£1.23", in the browser's number style. */
+export function formatMoney(amount, currency) {
+  if (!moneyFormats.has(currency)) {
+    moneyFormats.set(currency, new Intl.NumberFormat(undefined, { style: 'currency', currency }));
+  }
+  return moneyFormats.get(currency).format(amount);
+}
+
+/**
+ * Total value of collection entries (price × quantity), e.g. "£123.45". Normally one currency; if exchange rates
+ * were unavailable some prices stay in their marketplace's currency, and each currency is summed separately.
+ * Returns '' when nothing has a price.
+ */
+export function totalValue(entries) {
+  const sums = new Map();
+  for (const e of entries) {
+    if (!e.price) continue;
+    sums.set(e.price.currency, (sums.get(e.price.currency) ?? 0) + e.price.amount * e.quantity);
+  }
+  return [...sums].map(([currency, sum]) => formatMoney(sum, currency)).join(' + ');
+}
+
+/** Format { GBP: 12.3 } (one entry per currency) as "£12.30"; '' when empty. */
+export function formatAmounts(byCurrency) {
+  return Object.entries(byCurrency ?? {}).map(([currency, sum]) => formatMoney(sum, currency)).join(' + ');
+}
+
+/** Which price a card shows, for a tooltip: "TCGplayer market price, $1.50 on 5 Dec 2026". */
+export function priceNote(price) {
+  if (!price) return '';
+  const original = price.original && price.original.currency !== price.currency
+    ? `, converted from ${formatMoney(price.original.amount, price.original.currency)}` : '';
+  const date = price.updated ? ` (updated ${new Date(price.updated).toLocaleDateString()})` : '';
+  return `${price.sourceLabel} ${price.detail}${original}${date}`.trim();
+}
+
 /** Make [data-close] buttons inside a <dialog> close it. */
 export function wireDialog(dialog) {
   dialog.addEventListener('click', (event) => {

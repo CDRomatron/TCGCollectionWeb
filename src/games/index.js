@@ -23,6 +23,9 @@ import mtg from './mtg-scryfall.js';
  * Optional: groupings ({ type: [...], colour: [...] }, the order of the card type / colour groups on the storage
  * page, with `typeGroup` / `colourGroup` on CardDetail) and describeGroups(cardIds) -> Map(cardId -> groups)
  * to fill in groups of cards saved earlier.
+ * Optional prices: priceSources ([{ id, label, currency, detail }], the first is the default), `prices` on
+ * CardDetail ({ [sourceId]: { currency, updated, amounts: { [printingId]: number } } }) and
+ * describePrices(cardIds) -> Map(cardId -> prices) for the daily refresh of stored cards.
  * Optional deck formats: deck.formats ([{ id, label, deckSize, deckSizeRule, maxCopies, ... }]),
  * deck.deckFacts(cardIds) -> Map(cardId -> { legal: { [formatId]: 'legal' | 'not_legal' | 'banned' | 'restricted' }, ... })
  * and deck.formatChecks(format, lines) -> [{ message, lineIds?, lineMessage? }] for game-specific rules.
@@ -38,6 +41,7 @@ export function listGames() {
     id: g.id, name: g.name, source: g.source, searchPlaceholder: g.searchPlaceholder ?? '', decks: Boolean(g.deck),
     groupings: g.groupings ?? null,
     deckFormats: (g.deck?.formats ?? []).map((f) => ({ id: f.id, label: f.label })),
+    priceSources: (g.priceSources ?? []).map((s) => ({ id: s.id, label: s.label, currency: s.currency, detail: s.detail })),
   }));
 }
 

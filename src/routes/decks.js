@@ -3,8 +3,9 @@ import db, { transaction } from '../db.js';
 import { asyncHandler, HttpError } from '../errors.js';
 import { requireUser } from '../auth.js';
 import { getGame } from '../games/index.js';
-import { saveCard, moveCopies } from '../collection.js';
+import { saveCard, moveCopies, refreshNamePrices, staleNamePriceCards } from '../collection.js';
 import { requestedGame } from './storage.js';
+import { pricingFor } from '../prices.js';
 
 /**
  * Decks. A deck is a *list* of cards to build - not physical cards. Each deck owns a storage
@@ -107,7 +108,7 @@ function withDeckBoxCounts(game, deck, lines) {
   });
 }
 
-const lineView = (row, issues = [], canLead = false) => {
+const lineView = (row, issues = [], canLead = false, price = null) => {
   const x = extras(row);
   return {
     id: row.id,
@@ -127,10 +128,60 @@ const lineView = (row, issues = [], canLead = false) => {
     issues,
     typeGroup: x.typeGroup ?? null,
     canLead, // can be made the commander (the format needs one and none is set yet)
+    price, // one copy, cheapest printing, in the user's currency (null if unknown)
   };
 };
 
-function deckSummary(game, deck, lines, check) {
+const loadLinesWithBox = (game, deck) => withDeckBoxCounts(game, deck, loadLines(deck.id));
+
+// Deck lines priced by name (Magic): looking names up takes one search each, so opening a deck waits only
+// briefly for them; the rest finish in the background (and the daily price refresh keeps them current).
+const NAME_PRICE_WAIT_MS = 4000;
+const namePriceRuns = new Map(); // deckId -> promise of a running lookup
+
+async function updateNamePrices(game, deck, lines) {
+  if (!game.deck.cheapestByName) return;
+  if (!namePriceRuns.has(deck.id)) {
+    const stale = staleNamePriceCards(game.id, new Set(lines.map((l) => l.card_id)));
+    if (!stale.length) return;
+    const run = refreshNamePrices(game, stale)
+      .catch((err) => console.warn(`Deck prices (${game.id}): ${err.message}`))
+      .finally(() => namePriceRuns.delete(deck.id));
+    namePriceRuns.set(deck.id, run);
+  }
+  await Promise.race([namePriceRuns.get(deck.id), new Promise((resolve) => { setTimeout(resolve, NAME_PRICE_WAIT_MS).unref?.(); })]);
+}
+
+/**
+ * Price every line (cheapest printing of its card) and add up the deck's value:
+ * { prices: Map(lineId -> price), value: { total: { [currency]: n }, missing: { [currency]: n }, unpricedCards } }.
+ * `missing` is what the copies not yet in the deck box would cost. Normally a single currency.
+ */
+function priceDeck(pricing, game, lines) {
+  const prices = new Map();
+  const total = {};
+  const missing = {};
+  let unpricedCards = 0;
+  for (const l of lines) {
+    const x = extras(l);
+    // Where any printing counts (Magic), the cheapest printing of the name; otherwise, or until that has been
+    // looked up, the cheapest finish of the line's own card.
+    const byName = game.deck.cheapestByName ? pricing.cheapestOf(game.id, { prices: x.namePrices?.prices }) : null;
+    const price = byName ? { ...byName, anyPrinting: true } : pricing.cheapestOf(game.id, x);
+    prices.set(l.id, price);
+    if (!price) {
+      unpricedCards += l.quantity;
+      continue;
+    }
+    const cents = (n) => Math.round(n * 100) / 100;
+    total[price.currency] = cents((total[price.currency] ?? 0) + price.amount * l.quantity);
+    const short = l.quantity - (l.in_deck_box ?? 0);
+    if (short > 0) missing[price.currency] = cents((missing[price.currency] ?? 0) + price.amount * short);
+  }
+  return { prices, value: { total, missing, unpricedCards } };
+}
+
+function deckSummary(game, deck, lines, check, value = null) {
   const format = formatOf(game, deck.format);
   return {
     id: deck.id,
@@ -143,6 +194,7 @@ function deckSummary(game, deck, lines, check) {
     storageId: deck.storage_id,
     totalCards: lines.reduce((sum, l) => sum + l.quantity, 0),
     inDeckBox: lines.reduce((sum, l) => sum + (l.in_deck_box ?? 0), 0),
+    value, // see priceDeck
     createdAt: deck.created_at,
     updatedAt: deck.updated_at,
   };
@@ -168,7 +220,7 @@ function rulesView(game, format) {
   };
 }
 
-async function deckDetail(deck) {
+async function deckDetail(deck, user) {
   const game = deckGame(deck.game);
   const current = db.prepare('SELECT * FROM decks WHERE id = ?').get(deck.id) ?? deck; // e.g. a format just changed
   deck = { ...deck, ...current };
@@ -181,11 +233,14 @@ async function deckDetail(deck) {
   const leaderIds = new Set(game.deck.needsCommander?.(format, facts)
     ? facts.filter((l) => l.section !== game.deck.commanderSection && game.deck.canLead(format, l.facts)).map((l) => l.id)
     : []);
+  const pricing = await pricingFor(user);
+  await updateNamePrices(game, deck, lines);
+  const { prices, value } = priceDeck(pricing, game, loadLinesWithBox(game, deck));
   return {
-    deck: deckSummary(game, deck, lines, check),
+    deck: deckSummary(game, deck, lines, check, value),
     rules: rulesView(game, format),
     check: { problems: check.problems },
-    lines: lines.map((l) => lineView(l, check.lineIssues.get(l.id) ?? [], leaderIds.has(l.id))),
+    lines: lines.map((l) => lineView(l, check.lineIssues.get(l.id) ?? [], leaderIds.has(l.id), prices.get(l.id))),
   };
 }
 
@@ -374,8 +429,9 @@ async function mapLimit(items, limit, fn) {
 
 // --- Decks --------------------------------------------------------------------
 
-router.get('/', (req, res) => {
+router.get('/', asyncHandler(async (req, res) => {
   const gameId = requestedGame(req);
+  const pricing = await pricingFor(req.user);
   const decks = db.prepare('SELECT * FROM decks WHERE user_id = ? AND game = ? ORDER BY name COLLATE NOCASE')
     .all(req.user.id, gameId);
   res.json({
@@ -383,10 +439,11 @@ router.get('/', (req, res) => {
     decks: decks.map((deck) => {
       const game = deckGame(deck.game);
       const lines = withDeckBoxCounts(game, deck, loadLines(deck.id));
-      return deckSummary(game, deck, lines, deckCheck(game, deck, lines)); // stored legality; refreshed on opening
+      // Stored legality (refreshed when the deck is opened) and stored prices.
+      return deckSummary(game, deck, lines, deckCheck(game, deck, lines), priceDeck(pricing, game, lines).value);
     }),
   });
-});
+}));
 
 router.post('/', asyncHandler(async (req, res) => {
   const name = validateName(req.body?.name);
@@ -398,11 +455,11 @@ router.post('/', asyncHandler(async (req, res) => {
     return db.prepare('INSERT INTO decks (user_id, storage_id, game, name, format) VALUES (?, ?, ?, ?, ?)')
       .run(req.user.id, storageId, game.id, name, format).lastInsertRowid;
   });
-  res.status(201).json(await deckDetail(ownedDeck(req.user.id, deckId)));
+  res.status(201).json(await deckDetail(ownedDeck(req.user.id, deckId), req.user));
 }));
 
 router.get('/:id', asyncHandler(async (req, res) => {
-  res.json(await deckDetail(ownedDeck(req.user.id, req.params.id)));
+  res.json(await deckDetail(ownedDeck(req.user.id, req.params.id), req.user));
 }));
 
 /** Rename (`name`) and/or change the format (`format`; empty for none). */
@@ -421,7 +478,7 @@ router.patch('/:id', asyncHandler(async (req, res) => {
       db.prepare(`UPDATE decks SET format = ?, updated_at = datetime('now') WHERE id = ?`).run(format, deck.id);
     }
   });
-  res.json(await deckDetail(ownedDeck(req.user.id, deck.id)));
+  res.json(await deckDetail(ownedDeck(req.user.id, deck.id), req.user));
 }));
 
 router.delete('/:id', (req, res) => {
@@ -460,7 +517,7 @@ router.post('/:id/cards', asyncHandler(async (req, res) => {
     upsertLine(deck, card, rules, quantity, { add: true });
     touch(deck.id);
   });
-  res.status(201).json(await deckDetail(deck));
+  res.status(201).json(await deckDetail(deck, req.user));
 }));
 
 function ownedLine(deck, lineId) {
@@ -482,7 +539,7 @@ router.patch('/:id/cards/:lineId', asyncHandler(async (req, res) => {
     db.prepare(`UPDATE deck_cards SET quantity = ?, updated_at = datetime('now') WHERE id = ?`).run(quantity, line.id);
   }
   touch(deck.id);
-  res.json(await deckDetail(deck));
+  res.json(await deckDetail(deck, req.user));
 }));
 
 /**
@@ -508,7 +565,7 @@ router.post('/:id/cards/:lineId/move', asyncHandler(async (req, res) => {
     }, quantity, { add: true });
     touch(deck.id);
   });
-  res.json(await deckDetail(deck));
+  res.json(await deckDetail(deck, req.user));
 }));
 
 router.delete('/:id/cards/:lineId', asyncHandler(async (req, res) => {
@@ -516,7 +573,7 @@ router.delete('/:id/cards/:lineId', asyncHandler(async (req, res) => {
   const line = ownedLine(deck, req.params.lineId);
   db.prepare('DELETE FROM deck_cards WHERE id = ?').run(line.id);
   touch(deck.id);
-  res.json(await deckDetail(deck));
+  res.json(await deckDetail(deck, req.user));
 }));
 
 /** Import a pasted deck list. All-or-nothing: if any line has a problem, nothing changes. */
@@ -582,7 +639,7 @@ router.post('/:id/import', asyncHandler(async (req, res) => {
     }
     touch(deck.id);
   });
-  res.json({ ...(await deckDetail(deck)), imported: [...incoming.values()].reduce((sum, i) => sum + i.quantity, 0) });
+  res.json({ ...(await deckDetail(deck, req.user)), imported: [...incoming.values()].reduce((sum, i) => sum + i.quantity, 0) });
 }));
 
 router.get('/:id/export', (req, res) => {
@@ -676,7 +733,7 @@ router.post('/:id/build', asyncHandler(async (req, res) => {
     moves: result.moves,
     missing: result.missing,
     totalMoved: result.moves.reduce((sum, m) => sum + m.quantity, 0),
-    ...(dryRun ? {} : await deckDetail(deck)),
+    ...(dryRun ? {} : await deckDetail(deck, req.user)),
   });
 }));
 

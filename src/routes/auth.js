@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import db from '../db.js';
-import { HttpError } from '../errors.js';
+import { asyncHandler, HttpError } from '../errors.js';
 import { getGame } from '../games/index.js';
+import { currencies, getRates, savePriceSettings } from '../prices.js';
 import {
   authenticate, createSession, destroySession, destroyUserSessions, setSessionCookie,
   clearSessionCookie, requireUser, hashPassword, verifyPassword, validatePassword,
@@ -40,6 +41,17 @@ router.post('/game', requireUser, (req, res) => {
   const game = getGame(req.body?.game);
   db.prepare('UPDATE users SET current_game = ? WHERE id = ?').run(game.id, req.user.id);
   res.json({ user: { ...req.user, game: game.id } });
+});
+
+/** Price settings: currency and, per game, which marketplace's prices to show. */
+router.get('/price-settings', requireUser, asyncHandler(async (req, res) => {
+  const rates = await getRates();
+  res.json({ settings: req.user.prices, currencies: currencies(), ratesDate: rates?.date ?? null });
+}));
+
+router.post('/price-settings', requireUser, (req, res) => {
+  const settings = savePriceSettings(req.user.id, req.body ?? {});
+  res.json({ settings, user: { ...req.user, prices: settings } });
 });
 
 router.post('/password', requireUser, (req, res) => {

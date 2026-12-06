@@ -5,6 +5,7 @@ import { requireUser } from '../auth.js';
 import { getGame, isGameId } from '../games/index.js';
 import { buildCertUrl, getCompany, validateCertNumber } from '../grading.js';
 import { MAX_QUANTITY, saveCard, moveCopies } from '../collection.js';
+import { pricingFor } from '../prices.js';
 
 /**
  * Storage areas and their contents. Every query is scoped to the signed-in user;
@@ -160,8 +161,10 @@ function languageLabel(gameId, code) {
   try { return getGame(gameId).languageLabel?.(code) ?? code; } catch { return code; }
 }
 
-const entryView = (row) => {
+const entryView = (row, pricing = null) => {
   const extras = cardExtras(row);
+  // Market prices are for raw (ungraded) copies; a slab's value depends on its grade, so it gets none.
+  const priced = pricing && !row.grading_company_id;
   // Show the copy as printed: the local image and name for its language, when the provider has them.
   const local = extras.languages?.[row.language] ?? {};
   return {
@@ -176,6 +179,10 @@ const entryView = (row) => {
   image: local.image ?? row.image,
   imageLarge: local.imageLarge ?? local.image ?? extras.imageLarge ?? row.image,
   rarity: extras.rarity ?? null,
+  // Price of one copy in the user's currency from their chosen source (or another source if that has none),
+  // and every source's price for the details view.
+  price: priced ? pricing.priceOf(row.game, extras, row.printing_id) : null,
+  prices: priced ? pricing.allPrices(row.game, extras, row.printing_id) : [],
   typeGroup: extras.typeGroup ?? null,
   colourGroup: extras.colourGroup ?? null,
   printingId: row.printing_id,
@@ -211,18 +218,20 @@ const ENTRY_ORDER = `
            e.grading_company_id IS NOT NULL, g.name, e.cert_number`;
 
 /** Every card in all of the signed-in user's storage areas for one game ("Full collection"). */
-export function listCollection(req, res) {
+export async function listCollection(req, res) {
   const game = requestedGame(req);
   const rows = db.prepare(`${ENTRY_SELECT} WHERE s.user_id = ? AND s.game = ? ${ENTRY_ORDER}, s.name COLLATE NOCASE`)
     .all(req.user.id, game);
-  res.json({ game, entries: rows.map(entryView) });
+  const pricing = await pricingFor(req.user);
+  res.json({ game, currency: pricing.currency, entries: rows.map((r) => entryView(r, pricing)) });
 }
 
-router.get('/:id/cards', (req, res) => {
+router.get('/:id/cards', asyncHandler(async (req, res) => {
   const storage = ownedStorage(req.user.id, req.params.id);
   const rows = db.prepare(`${ENTRY_SELECT} WHERE e.storage_id = ? ${ENTRY_ORDER}`).all(storage.id);
-  res.json({ entries: rows.map(entryView) });
-});
+  const pricing = await pricingFor(req.user);
+  res.json({ currency: pricing.currency, entries: rows.map((r) => entryView(r, pricing)) });
+}));
 
 router.post('/:id/cards', asyncHandler(async (req, res) => {
   const storage = ownedStorage(req.user.id, req.params.id);
@@ -290,7 +299,7 @@ router.post('/:id/cards', asyncHandler(async (req, res) => {
   });
 
   const row = db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).get(entryId);
-  res.status(201).json({ entry: entryView(row) });
+  res.status(201).json({ entry: entryView(row, await pricingFor(req.user)) });
 }));
 
 // --- Import a list ---------------------------------------------------------------
@@ -400,7 +409,7 @@ function ownedEntry(storageId, entryId) {
   return row;
 }
 
-router.patch('/:id/cards/:entryId', (req, res) => {
+router.patch('/:id/cards/:entryId', asyncHandler(async (req, res) => {
   const storage = ownedStorage(req.user.id, req.params.id);
   const entry = ownedEntry(storage.id, req.params.entryId);
   const quantity = parseQuantity(req.body?.quantity, { allowZero: true });
@@ -413,14 +422,14 @@ router.patch('/:id/cards/:entryId', (req, res) => {
   }
   db.prepare(`UPDATE collection_entries SET quantity = ?, updated_at = datetime('now') WHERE id = ?`)
     .run(quantity, entry.id);
-  res.json({ entry: entryView(db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).get(entry.id)) });
-});
+  res.json({ entry: entryView(db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).get(entry.id), await pricingFor(req.user)) });
+}));
 
 /**
  * Move some or all copies of an entry to another of the user's storage areas.
  * Ungraded copies merge into the destination's matching card + printing; a graded slab moves as-is.
  */
-router.post('/:id/cards/:entryId/move', (req, res) => {
+router.post('/:id/cards/:entryId/move', asyncHandler(async (req, res) => {
   const storage = ownedStorage(req.user.id, req.params.id);
   const entry = ownedEntry(storage.id, req.params.entryId);
   if (!req.body?.toStorageId) throw new HttpError(400, 'Choose a storage area to move to.');
@@ -435,14 +444,15 @@ router.post('/:id/cards/:entryId/move', (req, res) => {
 
   const result = transaction(() => moveCopies(entry, target, quantity));
 
-  const view = (id) => (id ? entryView(db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).get(id)) : null);
+  const pricing = await pricingFor(req.user);
+  const view = (id) => (id ? entryView(db.prepare(`${ENTRY_SELECT} WHERE e.id = ?`).get(id), pricing) : null);
   res.json({
     moved: quantity,
     to: { id: target.id, name: target.name },
     entry: view(result.sourceId), // what is left here (null if none)
     targetEntry: view(result.targetId),
   });
-});
+}));
 
 router.delete('/:id/cards/:entryId', (req, res) => {
   const storage = ownedStorage(req.user.id, req.params.id);

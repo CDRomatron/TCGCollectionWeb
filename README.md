@@ -117,6 +117,21 @@ The database is written to `./data/`.
   Multi-Type when it has several; Trainers and special Energy are Not typed, and basic Energy has its own type.
   Groups are saved with each card; cards saved by an older version are filled in by a background job at start-up
   (batched, pausing between batches and backing off when the provider asks), and show as "Not known yet" until then.
+- **Prices** – each card shows its market value, storage areas and the full collection show a total (also per
+  group), and cards can be sorted by value; the add-cards dialog shows each printing's price. Both card databases
+  pass on daily prices from two marketplaces: **TCGplayer** (USD; market price) and **Cardmarket** (EUR; trend
+  price). Pokémon prices are per variant (normal, reverse holo, holo, 1st edition, stamped variants where TCGdex
+  has them); Magic prices are per finish (non-foil, foil, etched). On the **Account** page each user picks a
+  currency (any of the ~30 European Central Bank currencies, converted with that day's rates) and, per game,
+  which marketplace to use; if it has no price for a printing, the other marketplace's is used (marked `*`).
+  Prices are for ungraded cards and do not account for language or condition, so graded slabs are not priced.
+  Decks show their list's value and what the cards not yet in the deck box would cost (also on the deck tiles),
+  and each line's price. Magic lines (any printing counts) are priced at the cheapest paper printing of the name:
+  one Scryfall search per name, so opening a deck waits up to 4 seconds for new names and finishes the rest in the
+  background (until then those lines use their own printing's price); they are re-checked daily with the other
+  prices. Pokémon lines are priced at their card's cheapest variant.
+  Prices are stored with each card and refreshed in the background (at start-up and every 6 hours, each card at
+  most once a day); if exchange rates cannot be fetched, prices are shown in the marketplace's own currency.
 - **Cards** – identified by game + card id. Every card belongs to exactly one **set**; cards with the same name in
   different sets are different cards.
 - **Printings** – the variant of a card (normal, reverse holo, holo, 1st edition, stamped, …; for Magic: non-foil,
@@ -140,7 +155,8 @@ src/
   db.js                SQLite (node:sqlite) connection + migrations
   auth.js              Password hashing, sessions, admin bootstrap
   grading.js           Grading companies and cert lookup links
-  collection.js        Shared helpers: card snapshots, moving copies between storage areas
+  collection.js        Shared helpers: card snapshots, moving copies, background upkeep (groups, prices)
+  prices.js            Exchange rates, per-user price settings, pricing cards
   routes/              JSON API: auth, admin, storage, decks, games (catalog)
   games/
     index.js           Game registry + provider interface
@@ -162,7 +178,8 @@ public/
    size, size rule and copy limit), `deck.deckFacts(cardIds)` (legality per format) and optionally
    `deck.formatChecks(format, lines)` for game-specific rules. For grouping, add `typeGroup` / `colourGroup` to the card
    detail, export `groupings: { type: [...], colour: [...] }` (the order groups are shown in) and
-   `describeGroups(cardIds)` (used to fill in cards saved before).
+   `describeGroups(cardIds)` (used to fill in cards saved before). For prices export `priceSources`, add `prices`
+   to the card detail and export `describePrices(cardIds)` for the daily refresh (see `src/games/index.js`).
 2. Register it in the `games` array in `src/games/index.js`. It then appears in the header's game dropdown.
 
 ## API overview
@@ -175,6 +192,7 @@ Lists of storage areas, decks and the collection are for the user's selected gam
 | `POST /auth/login` · `POST /auth/logout`      | Sign in / out (session cookie)                |
 | `GET /auth/me` · `POST /auth/password`        | Current user (incl. selected `game`) · change own password |
 | `POST /auth/game`                             | Switch the selected game (`game`)             |
+| `GET/POST /auth/price-settings`               | Price currency and source per game (`currency`, `priceSources: { game: source }`), with the currency list |
 | `GET/POST /admin/users` · `DELETE /admin/users/:id` | User management (admin only)            |
 | `GET/POST /admin/grading-companies` · `PATCH/DELETE /admin/grading-companies/:id` | Grading companies (admin only) |
 | `GET /grading-companies`                      | Grading companies (any signed-in user)        |
@@ -209,6 +227,12 @@ The app follows the published usage rules of its data sources:
 - **TCGdex** ([FAQ](https://tcgdex.dev/faq), [assets](https://tcgdex.dev/assets)): no published hard limit but asks
   clients to be considerate and cache, so at most 4 requests run at once, a 429 is honoured the same way, responses
   are cached for 24 hours, and images use the recommended WebP `low`/`high` sizes.
+
+- **Frankfurter** ([docs](https://frankfurter.dev)): free exchange rates from the European Central Bank, published
+  once per working day; fetched at most every 12 hours (every 10 minutes at most after a failure).
+
+Stored card prices are refreshed in batches with pauses between them (Magic 75 cards per request; Pokémon 20 cards,
+one request each), so a large collection is spread out rather than requested all at once.
 
 Caches are in memory, so they start empty after a restart.
 
