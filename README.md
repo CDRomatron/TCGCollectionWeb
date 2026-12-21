@@ -128,7 +128,7 @@ The database is written to `./data/`.
   card_id, name, set_id, set_name, number, printing_id, printing, language, quantity, grading_company, cert_number`
   (name and set columns are for people reading the file; the import goes by `card_id`).
 - **Sorting** – by **Release date** (oldest or newest set first, then collector number; the default), set name and
-  number, card name, quantity, recently changed or value; the choice is remembered in the browser. Release order:
+  number, card name, quantity, recently changed or price (per card); the choice is remembered in the browser. Release order:
   Magic uses each set's release date from Scryfall; TCGdex lists no dates per set, so a Pokémon set is placed by
   its series' release date and its position in the series (TCGdex lists sets in release order).
 - **Grouping** – a storage area and the full collection can be grouped by **Set**, **Card type** or **Colour**
@@ -146,7 +146,7 @@ The database is written to `./data/`.
   Groups are saved with each card; cards saved by an older version are filled in by a background job at start-up
   (batched, pausing between batches and backing off when the provider asks), and show as "Not known yet" until then.
 - **Prices** – each card shows its market value, storage areas and the full collection show a total (also per
-  group), and cards can be sorted by value; the add-cards dialog shows each printing's price. Both card databases
+  group), and cards can be sorted by price (one copy's price, most valuable first, however many copies there are); the add-cards dialog shows each printing's price. Both card databases
   pass on daily prices from two marketplaces: **TCGplayer** (USD; market price) and **Cardmarket** (EUR; trend
   price). Pokémon prices are per variant (normal, reverse holo, holo, 1st edition, stamped variants where TCGdex
   has them); Magic prices are per finish (non-foil, foil, etched). On the **Account** page each user picks a

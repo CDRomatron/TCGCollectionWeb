@@ -102,8 +102,8 @@ const sorters = {
   name: (a, b) => collator.compare(a.name, b.name) || sorters.released(a, b),
   qty: (a, b) => b.quantity - a.quantity || sorters.name(a, b),
   recent: (a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)),
-  // Most valuable first (price × copies); cards without a price last.
-  value: (a, b) => ((b.price?.amount ?? -1) * b.quantity) - ((a.price?.amount ?? -1) * a.quantity) || sorters.name(a, b),
+  // Most valuable card first, by the price of one copy (however many copies there are); cards without a price last.
+  value: (a, b) => (b.price?.amount ?? -1) - (a.price?.amount ?? -1) || sorters.name(a, b),
   storage: (a, b) => collator.compare(a.storageName, b.storageName) || sorters.released(a, b),
 };
 
