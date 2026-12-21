@@ -564,9 +564,10 @@ export function createTcgdexGame({
   async function searchCards({ query = '', setId = '', page = 1, pageSize = 40 }) {
     const paging = (params) => {
       if (setId) params.set('set.id', `eq:${setId}`);
+      // TCGdex pages are fixed blocks of itemsPerPage, so ask for exactly one page: asking for an extra card to
+      // see whether more exist would shift every later page by one and skip a card (no. 41, 82, ...).
       params.set('pagination:page', String(page));
-      // Ask for one extra card so we know whether another page exists.
-      params.set('pagination:itemsPerPage', String(pageSize + 1));
+      params.set('pagination:itemsPerPage', String(pageSize));
       if (!setId) params.set('sort:field', 'name');
       return params;
     };
@@ -614,7 +615,10 @@ export function createTcgdexGame({
     });
     // Cards named in their own language first (other languages' copies often have no picture on TCGdex).
     const ordered = [...found.values()].sort((a, b) => Number(b.own) - Number(a.own));
-    return { cards: ordered.map((f) => f.card), hasMore: results.some((rows) => rows.length > pageSize) };
+    // A full page means there may be more. When browsing a whole set, its card count says for sure.
+    const setSize = setId && !query ? setById.get(setId)?.cardCount : null;
+    const full = results.some((rows) => rows.length >= pageSize);
+    return { cards: ordered.map((f) => f.card), hasMore: full && (!setSize || page * pageSize < setSize) };
   }
 
   // --- Formats ---
